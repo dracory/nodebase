@@ -35,7 +35,6 @@ require (
 	github.com/dlclark/regexp2/v2 v2.13.3 // indirect
 	github.com/dracory/dataobject v1.8.1 // indirect
 	github.com/dracory/entitystore v1.24.0 // indirect
-	github.com/dracory/uid v1.14.0 // indirect
 	github.com/dromara/carbon/v2 v2.7.2 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/emersion/go-sasl v0.0.0-20241020182733-b788ff22d5a6 // indirect
