@@ -229,9 +229,14 @@ type TCPInNode struct {
 	config     *TCPInConfig
 	host       nodebase.NodeHost
 	workflowID string
-	listener   net.Listener
-	conn       net.Conn // connect mode dial
-	stopOnce   sync.Once
+	// stateMu protects the lifecycle fields below: activation runs
+	// outside the engine lock, so Stop can race a listener/connect-mode
+	// dial that is still being registered.
+	stateMu  sync.Mutex
+	listener net.Listener
+	conn     net.Conn // connect mode dial
+	stopped  bool
+	stopOnce sync.Once
 	// sess caches the workflow session registry resolved in Execute —
 	// Stop must not call GetOrCreateNodeState because StopWorkflow
 	// holds the host lock while invoking stoppers.
@@ -243,15 +248,28 @@ type TCPInNode struct {
 func (n *TCPInNode) Execute(ctx context.Context, input nodestore.MessageInterface) (nodestore.MessageInterface, error) {
 	// Resolve the shared session registry up front: host state is
 	// unreachable inside Stop (StopWorkflow holds the host lock).
-	n.sess = n.sessions()
+	sess := n.sessions()
+	n.stateMu.Lock()
+	n.sess = sess
+	n.stateMu.Unlock()
 
 	if !n.config.isConnect() {
 		listener, err := net.Listen("tcp", fmt.Sprintf(":%d", n.config.Port))
 		if err != nil {
 			return nil, fmt.Errorf("tcpIn cannot listen on :%d: %w", n.config.Port, err)
 		}
+		n.stateMu.Lock()
 		n.listener = listener
-		go n.acceptLoop()
+		stopped := n.stopped
+		n.stateMu.Unlock()
+		if stopped {
+			_ = listener.Close()
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			return nil, errors.New("tcpIn stopped during activation")
+		}
+		go n.acceptLoop(listener, sess)
 		return nodestore.NewMessage().SetPayload(map[string]interface{}{"status": "listening", "port": n.config.Port}).SetTimestamp(time.Now()), nil
 	}
 	host := n.config.Host
@@ -262,8 +280,18 @@ func (n *TCPInNode) Execute(ctx context.Context, input nodestore.MessageInterfac
 	if err != nil {
 		return nil, err
 	}
+	n.stateMu.Lock()
 	n.conn = conn
-	go n.readLoop(conn)
+	stopped := n.stopped
+	n.stateMu.Unlock()
+	if stopped {
+		_ = conn.Close()
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return nil, errors.New("tcpIn stopped during activation")
+	}
+	go n.readLoop(conn, sess)
 	return nodestore.NewMessage().SetPayload(map[string]interface{}{"status": "connected", "host": host, "port": n.config.Port}).SetTimestamp(time.Now()), nil
 }
 
@@ -312,9 +340,9 @@ func (n *TCPInNode) dial(host string) (net.Conn, error) {
 
 // acceptLoop accepts connections until the listener is closed, spawning
 // a reader per connection and registering it in the session map.
-func (n *TCPInNode) acceptLoop() {
+func (n *TCPInNode) acceptLoop(listener net.Listener, sess *nodebase.TCPSessions) {
 	for {
-		conn, err := n.listener.Accept()
+		conn, err := listener.Accept()
 		if err != nil {
 			return // listener closed (Stop) or fatal — either way we exit
 		}
@@ -323,8 +351,8 @@ func (n *TCPInNode) acceptLoop() {
 			_ = conn.Close()
 			continue
 		}
-		n.sess.Put(remote.String(), conn)
-		go n.readLoop(conn)
+		sess.Put(remote.String(), conn)
+		go n.readLoop(conn, sess)
 	}
 }
 
@@ -344,13 +372,13 @@ func (n *TCPInNode) payload(b []byte) interface{} {
 // readLoop frames received data per the configured datamode and emits
 // each piece downstream via the host's fire-and-forget emit path. On
 // close the connection is removed from the session map.
-func (n *TCPInNode) readLoop(conn net.Conn) {
+func (n *TCPInNode) readLoop(conn net.Conn, sess *nodebase.TCPSessions) {
 	remote := ""
 	if addr := conn.RemoteAddr(); addr != nil {
 		remote = addr.String()
 	}
 	defer func() {
-		n.sess.DeleteIf(remote, conn)
+		sess.DeleteIf(remote, conn)
 		_ = conn.Close()
 	}()
 
@@ -504,14 +532,20 @@ func (n *TCPInNode) sessions() *nodebase.TCPSessions {
 func (n *TCPInNode) Stop() error {
 	var err error
 	n.stopOnce.Do(func() {
-		if n.listener != nil {
-			err = n.listener.Close()
+		n.stateMu.Lock()
+		n.stopped = true
+		listener := n.listener
+		conn := n.conn
+		sess := n.sess
+		n.stateMu.Unlock()
+		if listener != nil {
+			err = listener.Close()
 		}
-		if n.conn != nil {
-			_ = n.conn.Close()
+		if conn != nil {
+			_ = conn.Close()
 		}
-		if n.sess != nil {
-			n.sess.CloseAll()
+		if sess != nil {
+			sess.CloseAll()
 		}
 	})
 	return err

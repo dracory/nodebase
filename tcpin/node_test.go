@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -176,6 +177,49 @@ func TestTCPInConnectFailure(t *testing.T) {
 	defer func() { _ = n.Stop() }()
 	if _, err := n.Execute(context.Background(), nodestore.NewMessage()); err == nil {
 		t.Fatal("unreachable host should fail")
+	}
+}
+
+func TestTCPInStopDuringConnectRetryRejectsLateDial(t *testing.T) {
+	probe, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("probe listen failed: %v", err)
+	}
+	port := probe.Addr().(*net.TCPAddr).Port
+	_ = probe.Close()
+
+	n := newNode(&TCPInConfig{Mode: "connect", Host: "127.0.0.1", Port: port}, &fakeHost{})
+	execErr := make(chan error, 1)
+	go func() {
+		_, err := n.Execute(context.Background(), nodestore.NewMessage())
+		execErr <- err
+	}()
+
+	// Let the connect retry loop start, then stop before the peer exists.
+	// The later successful dial must be closed instead of outliving Stop.
+	time.Sleep(150 * time.Millisecond)
+	if err := n.Stop(); err != nil {
+		t.Fatalf("stop failed: %v", err)
+	}
+	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", port))
+	if err != nil {
+		t.Fatalf("restart peer listen failed: %v", err)
+	}
+	defer func() { _ = ln.Close() }()
+	go func() {
+		conn, err := ln.Accept()
+		if err == nil {
+			_ = conn.Close()
+		}
+	}()
+
+	select {
+	case err := <-execErr:
+		if err == nil || !strings.Contains(err.Error(), "stopped during activation") {
+			t.Fatalf("late dial after stop error = %v, want stopped-during-activation", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("connect-mode Execute did not finish after the peer appeared")
 	}
 }
 
