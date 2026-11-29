@@ -15,52 +15,25 @@ import (
 // several runners). No part of this contract is process-local.
 
 // CoordinationSignal is the observable state of one release signal.
-type CoordinationSignal struct {
-	// Key is the evaluated release signal identifier shared by wait and
-	// notify nodes. Keys are global across workflows, matching NiFi-style
-	// distributed signal identity: two wait nodes in different workflows
-	// compete for the same key unless the configured key includes a
-	// workflow/run-specific prefix. The nodes trim surrounding whitespace
-	// after template evaluation; within that trimmed form keys are exact,
-	// case-sensitive strings.
-	Key string
-	// Count is the number of unconsumed signal increments.
-	Count int64
-	// Metadata is the notification metadata cache. Later notify nodes
-	// overwrite earlier values for the same key; unrelated keys merge.
-	Metadata map[string]interface{}
-}
+// Keys are global across workflows, matching NiFi-style distributed
+// signal identity: two wait nodes in different workflows compete for
+// the same key unless the configured key includes a workflow/run-specific
+// prefix. The nodes trim surrounding whitespace after template
+// evaluation; within that trimmed form keys are exact, case-sensitive
+// strings. Metadata is the notification metadata cache — later notify
+// nodes overwrite earlier values for the same key; unrelated keys merge.
+// The type lives in nodestore (storage-ownership move).
+type CoordinationSignal = nodestore.CoordinationSignal
 
 // CoordinationWaiter is one durably parked message. Message contains the
 // complete message envelope so a runner can release it after a restart.
-type CoordinationWaiter struct {
-	ID          string
-	SignalKey   string
-	WorkflowID  string
-	NodeID      string
-	TargetCount int64
-	Message     nodestore.MessageInterface
-	// ExpiresAt is zero when the waiter never expires. Expiration is
-	// independent of signal expiry.
-	ExpiresAt time.Time
-	CreatedAt time.Time
-	// CachedMetadata is populated on a successful release result with the
-	// signal's notification metadata cache. It is not part of the parked
-	// waiter identity and is empty while the waiter is still parked.
-	CachedMetadata map[string]interface{}
-	// ClaimToken is the ownership token assigned by PollWaiters. It is
-	// empty while the row is merely parked/observed and non-empty for a
-	// row returned to the claiming caller. AckWaiter/NackWaiter must use
-	// this exact token so an expired claim later reclaimed by another
-	// runner cannot be acknowledged by the stale owner.
-	ClaimToken string
-	// ClaimExpiresAt is the lease deadline for ClaimToken. Implementations
-	// may reclaim the row after this time when the owner crashed before
-	// ack/nack. The outcome already decided for the row (released or
-	// expired, including consumed count and cached metadata) survives that
-	// reclaim so retry does not consume the signal twice.
-	ClaimExpiresAt time.Time
-}
+// ExpiresAt is zero when the waiter never expires. CachedMetadata is
+// populated on a successful release with the signal's metadata cache.
+// ClaimToken is the ownership token assigned by PollWaiters — empty
+// while merely parked, non-empty for a claimed row; AckWaiter/NackWaiter
+// must use this exact token. ClaimExpiresAt is the token's lease
+// deadline. The type lives in nodestore (storage-ownership move).
+type CoordinationWaiter = nodestore.CoordinationWaiter
 
 // CoordinationStore is the durable multi-runner signal/waiting store.
 //
