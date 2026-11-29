@@ -9,6 +9,7 @@ import (
 	"context"
 	"crypto/tls"
 	"net/http"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -182,9 +183,17 @@ func TestExecAddPayTrue(t *testing.T) {
 	}
 }
 
+func spawnTestCommand(unix, windows string) string {
+	if runtime.GOOS == "windows" {
+		return windows
+	}
+	return unix
+}
+
 func TestExecSpawnStreamsAndReportsCode(t *testing.T) {
 	h := newFakeHost(true)
-	n := NewExecNode(nodestore.NewNode("e1", "exec"), &ExecConfig{Command: `sh -c "echo hi; exit 0"`, UseSpawn: true}, h)
+	command := spawnTestCommand(`sh -c "echo hi; exit 0"`, `cmd /C "echo hi & exit /B 0"`)
+	n := NewExecNode(nodestore.NewNode("e1", "exec"), &ExecConfig{Command: command, UseSpawn: true}, h)
 	out, err := n.Execute(context.Background(), nodestore.NewMessage())
 	if err != nil {
 		t.Fatalf("execute failed: %v", err)
@@ -224,7 +233,8 @@ func TestExecSpawnStreamsAndReportsCode(t *testing.T) {
 
 func TestExecKillSignal(t *testing.T) {
 	h := newFakeHost(true)
-	n := NewExecNode(nodestore.NewNode("e1", "exec"), &ExecConfig{Command: `sh -c "sleep 30"`, UseSpawn: true}, h)
+	command := spawnTestCommand(`sh -c "sleep 30"`, `timeout /T 30 /NOBREAK`)
+	n := NewExecNode(nodestore.NewNode("e1", "exec"), &ExecConfig{Command: command, UseSpawn: true}, h)
 	if _, err := n.Execute(context.Background(), nodestore.NewMessage()); err != nil {
 		t.Fatalf("spawn failed: %v", err)
 	}

@@ -401,10 +401,12 @@ func (n *DelayNode) flushHeld(v interface{}) {
 // when deciding whether a flush-carrying message is a bare control
 // message.
 var engineMetaKeys = map[string]bool{
-	"msgId":         true,
-	"parentMsgId":   true,
-	"stepCount":     true,
-	"preserveMsgId": true,
+	"msgId":                     true,
+	"parentMsgId":               true,
+	"stepCount":                 true,
+	"preserveMsgId":             true,
+	"travellerInstanceId":       true,
+	"travellerParentInstanceId": true,
 }
 
 // pureFlushControl reports whether the message is a bare flush control
