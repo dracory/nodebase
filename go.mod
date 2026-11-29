@@ -8,7 +8,7 @@ require (
 	github.com/dop251/goja v0.0.0-20261127213540-516d13cfa287
 	github.com/dracory/llm v1.10.0
 	github.com/dracory/neat v0.63.0
-	github.com/dracory/nodestore v0.6.0
+	github.com/dracory/nodestore v0.9.0
 	github.com/eclipse/paho.mqtt.golang v1.5.2
 	github.com/emersion/go-imap v1.2.1
 	github.com/jlaffaye/ftp v0.2.4
@@ -34,7 +34,7 @@ require (
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/dlclark/regexp2/v2 v2.13.3 // indirect
 	github.com/dracory/dataobject v1.8.1 // indirect
-	github.com/dracory/entitystore v1.24.0 // indirect
+	github.com/dracory/entitystore v1.26.0 // indirect
 	github.com/dromara/carbon/v2 v2.7.2 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/emersion/go-sasl v0.0.0-20241020182733-b788ff22d5a6 // indirect
