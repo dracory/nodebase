@@ -183,6 +183,12 @@ func TestListenerSchemaOptionsExplainChoices(t *testing.T) {
 	if options[1]["value"] != "main" || options[1]["description"] == "" {
 		t.Fatalf("main option should have an explanation: %#v", options[1])
 	}
+
+	port := props["port"].(map[string]interface{})
+	showIf, ok := port["showIf"].(map[string]interface{})
+	if !ok || showIf["listener"] != "own" {
+		t.Fatalf("port should only show for the own listener: %#v", port["showIf"])
+	}
 }
 
 func TestSubmitValidate(t *testing.T) {

@@ -73,6 +73,7 @@ var schema = map[string]interface{}{
 			"type":        "integer",
 			"default":     8081,
 			"description": "Port for the upload listener (must differ from the admin port; ignored when listener is \"main\")",
+			"showIf":      map[string]interface{}{"listener": "own"},
 		},
 		"maxSize": map[string]interface{}{
 			"type":        "integer",
