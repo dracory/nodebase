@@ -52,6 +52,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/dracory/nodebase"
@@ -75,8 +76,20 @@ type Options struct {
 	// AllowedOrigins restricts websocket upgrade Origin hosts
 	// (websocket.Accept OriginPatterns, e.g. []string{"example.com",
 	// "*.example.com"}). Empty keeps the legacy any-origin behaviour
-	// (CSWSH exposure — set it on internet-facing deployments).
+	// (CSWSH exposure — set it on internet-facing deployments) unless
+	// SameOriginOnly is set.
 	AllowedOrigins []string
+
+	// SameOriginOnly enforces that the upgrade Origin host matches the
+	// request Host whenever an Origin header is present — the safe
+	// default for cookie-authenticated admin surfaces. Ignored when
+	// AllowedOrigins is non-empty (explicit patterns win).
+	SameOriginOnly bool
+
+	// TopicSnapshotter answers topic subscribe frames with the topic's
+	// initial payload (see Hub.SetTopicSnapshotter). Topics are opaque
+	// strings; the composition site owns their semantics.
+	TopicSnapshotter func(workflowID, topic string) (interface{}, bool)
 }
 
 // New returns a *Hub serving the websocket bridge at <mount>/ws and
@@ -104,7 +117,10 @@ func New(opts Options) (*Hub, error) {
 		host:           opts.Host,
 		auth:           auth,
 		allowedOrigins: opts.AllowedOrigins,
+		sameOriginOnly: opts.SameOriginOnly,
+		snapshotter:    opts.TopicSnapshotter,
 		scopes:         map[string]*scope{},
+		topicSessions:  map[string]map[string]*session{},
 		mux:            http.NewServeMux(),
 	}
 	h.mux.HandleFunc("GET /ws", h.ws)
@@ -162,15 +178,45 @@ func (h *Hub) resolveFlow(r *http.Request) (string, bool) {
 // ws upgrades the connection, sends the manifest + state snapshot and
 // then relays client "input" messages into the host.
 func (h *Hub) ws(w http.ResponseWriter, r *http.Request) {
-	flowID, ok := h.resolveFlow(r)
-	if !ok {
-		http.Error(w, "dashboard: unknown or ambiguous workflow — pass ?flow=<id>", http.StatusNotFound)
-		return
+	// The topics query parameter marks a multiplexing client (editor
+	// realtime): topic subscriptions work for stopped or widget-less
+	// workflows, so the widget-scope resolution is bypassed. Legacy
+	// clients (no topics param) keep the exact legacy behavior.
+	topicClient := r.URL.Query().Get("topics") != ""
+	flowID := r.URL.Query().Get("flow")
+	if topicClient {
+		if flowID == "" {
+			http.Error(w, "dashboard: topic clients must pass ?flow=<id>", http.StatusBadRequest)
+			return
+		}
+	} else {
+		var ok bool
+		flowID, ok = h.resolveFlow(r)
+		if !ok {
+			http.Error(w, "dashboard: unknown or ambiguous workflow — pass ?flow=<id>", http.StatusNotFound)
+			return
+		}
 	}
 
 	accept := &websocket.AcceptOptions{}
 	if len(h.allowedOrigins) > 0 {
 		accept.OriginPatterns = h.allowedOrigins
+	} else if h.sameOriginOnly {
+		// Same-origin policy for cookie-authenticated admin surfaces: when
+		// an Origin header is present its host must match the request host.
+		if origin := r.Header.Get("Origin"); origin != "" {
+			if i := strings.Index(origin, "://"); i >= 0 {
+				originHost := origin[i+3:]
+				if slash := strings.Index(originHost, "/"); slash >= 0 {
+					originHost = originHost[:slash]
+				}
+				if !strings.EqualFold(originHost, r.Host) {
+					http.Error(w, "dashboard: cross-origin websocket upgrade refused", http.StatusForbidden)
+					return
+				}
+			}
+		}
+		accept.InsecureSkipVerify = true //nolint:gosec — host equality verified above
 	} else {
 		// The dashboard page is same-origin, but flows may embed the
 		// socket elsewhere; same legacy default as websocketIn.
@@ -181,10 +227,26 @@ func (h *Hub) ws(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	client, manifest, ok := h.attach(flowID, conn)
-	if !ok {
-		_ = conn.Close(websocket.StatusInternalError, "workflow has no dashboard")
-		return
+	var client *client
+	var manifest Manifest
+	if topicClient {
+		client = h.attachTopic(flowID, conn)
+		if sc := h.scopes[flowID]; sc != nil {
+			manifest = Manifest{
+				Workflow: flowID,
+				Widgets:  append([]nodebase.UIWidgetManifest(nil), sc.widgets...),
+				State:    copyState(sc.state),
+			}
+		} else {
+			manifest = Manifest{Workflow: flowID}
+		}
+	} else {
+		var ok bool
+		client, manifest, ok = h.attach(flowID, conn)
+		if !ok {
+			_ = conn.Close(websocket.StatusInternalError, "workflow has no dashboard")
+			return
+		}
 	}
 	defer client.Close()
 
@@ -204,6 +266,7 @@ func (h *Hub) ws(w http.ResponseWriter, r *http.Request) {
 		var in struct {
 			Type    string          `json:"type"`
 			Node    string          `json:"node"`
+			Topic   string          `json:"topic"`
 			Msg     json.RawMessage `json:"msg"`
 			Payload json.RawMessage `json:"payload"`
 		}
@@ -214,7 +277,15 @@ func (h *Hub) ws(w http.ResponseWriter, r *http.Request) {
 		if typ != websocket.MessageText {
 			continue
 		}
-		if err := json.Unmarshal(data, &in); err != nil || in.Type != "input" {
+		if err := json.Unmarshal(data, &in); err != nil {
+			_ = client.Send(ctx, map[string]string{"type": "error", "message": "invalid frame JSON"})
+			continue
+		}
+		if in.Type == "subscribe" || in.Type == "unsubscribe" {
+			h.handleSubscription(ctx, client, flowID, in.Topic, in.Type)
+			continue
+		}
+		if in.Type != "input" {
 			_ = client.Send(ctx, map[string]string{"type": "error", "message": "expected {\"type\":\"input\",\"node\":...}"})
 			continue
 		}
@@ -251,4 +322,41 @@ func (h *Hub) ws(w http.ResponseWriter, r *http.Request) {
 			_ = client.Send(ctx, map[string]string{"type": "error", "message": err.Error()})
 		}
 	}
+}
+
+// handleSubscription processes one subscribe/unsubscribe frame: the topic
+// set is per-session, scoped to the session's workflow. Subscribe answers
+// with a topic-snapshot frame carrying the snapshotter's initial payload;
+// without a snapshotter (or when it rejects the topic) the subscription
+// is refused with an error frame.
+func (h *Hub) handleSubscription(ctx context.Context, c *client, workflowID, topic, frameType string) {
+	topic = strings.TrimSpace(topic)
+	if topic == "" {
+		_ = c.Send(ctx, map[string]string{"type": "error", "message": "subscription needs a topic"})
+		return
+	}
+	s := c.session
+	if frameType == "unsubscribe" {
+		delete(s.subs, topic)
+		return
+	}
+	h.mu.Lock()
+	snapshotter := h.snapshotter
+	h.mu.Unlock()
+	if snapshotter == nil {
+		_ = c.Send(ctx, map[string]string{"type": "error", "message": "topic subscriptions unsupported"})
+		return
+	}
+	data, ok := snapshotter(workflowID, topic)
+	if !ok {
+		_ = c.Send(ctx, map[string]string{"type": "error", "message": "unknown topic " + topic})
+		return
+	}
+	s.subs[topic] = true
+	_ = c.Send(ctx, map[string]interface{}{
+		"type":     "topic-snapshot",
+		"topic":    topic,
+		"workflow": workflowID,
+		"data":     data,
+	})
 }

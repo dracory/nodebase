@@ -422,3 +422,123 @@ func TestRateLimitMsgRateOverride(t *testing.T) {
 		SetMetadata(map[string]interface{}{"rate": 30}))
 	waitFor(t, func() bool { return len(host.emittedMsgs()) == 1 }, "override-timed release")
 }
+
+// fakeTimerService is an in-memory nodebase.TimerService double. It never
+// materializes rows on its own: the test controls time progression, which
+// reproduces the window where a row is due but the engine's scanner has not
+// yet admitted it (scan lag).
+type fakeTimerService struct {
+	mu     sync.Mutex
+	timers map[string]*nodestore.RunTimer
+}
+
+func newFakeTimerService() *fakeTimerService {
+	return &fakeTimerService{timers: map[string]*nodestore.RunTimer{}}
+}
+
+func timerMapKey(timer *nodestore.RunTimer) string {
+	return timer.WorkflowID + "|" + timer.NodeID + "|" + timer.Key
+}
+
+func (s *fakeTimerService) PutTimer(ctx context.Context, timer *nodestore.RunTimer) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	copyTimer := *timer
+	s.timers[timerMapKey(timer)] = &copyTimer
+	return nil
+}
+
+func (s *fakeTimerService) CancelTimers(ctx context.Context, workflowID, nodeID, group, key string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k, timer := range s.timers {
+		if timer.WorkflowID == workflowID && timer.NodeID == nodeID &&
+			(group == "" || timer.Group == group) && (key == "" || timer.Key == key) {
+			delete(s.timers, k)
+		}
+	}
+	return nil
+}
+
+func (s *fakeTimerService) ListTimers(ctx context.Context, workflowID, nodeID, group string) ([]nodestore.RunTimer, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := []nodestore.RunTimer{}
+	for _, timer := range s.timers {
+		if timer.WorkflowID == workflowID && timer.NodeID == nodeID && (group == "" || timer.Group == group) {
+			out = append(out, *timer)
+		}
+	}
+	return out, nil
+}
+
+func (s *fakeTimerService) FireTimers(ctx context.Context, workflowID, nodeID, group string, limit int) (int, error) {
+	return 0, nil
+}
+
+// timerHost wraps fakeHost with the durable timer capability.
+type timerHost struct {
+	*fakeHost
+	svc *fakeTimerService
+}
+
+func (h *timerHost) TimerService() nodebase.TimerService { return h.svc }
+
+// TestRateDurableBacklogBusyDuringScanLag reproduces MD's review finding:
+// once a queued row's due time passes but before the scanner materializes
+// it, the bucket clock (b.next) is in the past. A new arrival must still
+// queue behind the persisted backlog instead of overtaking it.
+func TestRateDurableBacklogBusyDuringScanLag(t *testing.T) {
+	svc := newFakeTimerService()
+	host := &timerHost{fakeHost: newFakeHost(), svc: svc}
+	n := NewDelayNode(nodestore.NewNode("d1", "delay").SetWorkflowID("wf"), &DelayConfig{
+		PauseType: "rate", Rate: float64(1), NbRateUnits: float64(30), RateUnits: "milliseconds",
+	}, host)
+
+	msg1 := nodestore.NewMessage().SetID("m1").SetPayload("first")
+	out1, err := n.Execute(context.Background(), msg1)
+	if err != nil || out1 == nil {
+		t.Fatalf("first message should pass immediately: out=%v err=%v", out1, err)
+	}
+	msg2 := nodestore.NewMessage().SetID("m2").SetPayload("second")
+	out2, err := n.Execute(context.Background(), msg2)
+	if err != nil || out2 != nil {
+		t.Fatalf("second message should queue: out=%v err=%v", out2, err)
+	}
+
+	// Let the queued row's deadline pass without any scanner materialization
+	// — the exact scan-lag window from the review.
+	time.Sleep(60 * time.Millisecond)
+
+	msg3 := nodestore.NewMessage().SetID("m3").SetPayload("third")
+	out3, err := n.Execute(context.Background(), msg3)
+	if err != nil {
+		t.Fatalf("third execute error: %v", err)
+	}
+	if out3 != nil {
+		t.Fatalf("third message overtook the durable backlog during scan lag")
+	}
+	if held, _ := msg3.GetMetadata()[nodestore.TimerHeldMetaKey].(bool); !held {
+		t.Fatalf("third message was not staged as a durable timer row: meta=%v", msg3.GetMetadata())
+	}
+	// The backlog must still present m2 ahead of m3 in the durable rows.
+	rows, err := svc.ListTimers(context.Background(), "wf", "d1", "")
+	if err != nil {
+		t.Fatalf("list timers: %v", err)
+	}
+	var due2, due3 time.Time
+	for _, row := range rows {
+		if row.Payload != nil && row.Payload.GetID() == "m2" {
+			due2 = row.DueAt
+		}
+		if row.Payload != nil && row.Payload.GetID() == "m3" {
+			due3 = row.DueAt
+		}
+	}
+	if due2.IsZero() || due3.IsZero() {
+		t.Fatalf("missing durable rows for m2/m3: due2=%v due3=%v rows=%d", due2, due3, len(rows))
+	}
+	if !due2.Before(due3) {
+		t.Fatalf("durable ordering inverted: m2 due %v, m3 due %v", due2, due3)
+	}
+}

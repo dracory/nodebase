@@ -269,6 +269,121 @@ func NewTriggerNode(node nodestore.NodeInterface, config *TriggerConfig, host no
 	}
 }
 
+const (
+	triggerTimerActionOp2   = "trigger-op2"
+	triggerTimerActionLoop  = "trigger-loop"
+	triggerTimerActionBlock = "trigger-block"
+	triggerTimerGroupPrefix = "trigger|"
+	triggerTimerPortKey     = "triggerTimerPort"
+)
+
+func triggerTimerGroup(topic string) string { return triggerTimerGroupPrefix + topic }
+
+func (n *TriggerNode) timerService() nodebase.TimerService {
+	return nodebase.HostTimerService(n.host)
+}
+
+func triggerTimerAction(msg nodestore.MessageInterface) string {
+	if msg == nil || msg.GetMetadata() == nil {
+		return ""
+	}
+	action, _ := msg.GetMetadata()[nodestore.TimerActionMetaKey].(string)
+	return action
+}
+
+func stripTriggerTimerMetadata(msg nodestore.MessageInterface) {
+	if msg == nil || msg.GetMetadata() == nil {
+		return
+	}
+	for _, key := range []string{
+		nodestore.TimerIDMetaKey,
+		nodestore.TimerKeyMetaKey,
+		nodestore.TimerGroupMetaKey,
+		nodestore.TimerActionMetaKey,
+		nodestore.TimerPortMetaKey,
+		nodestore.TimerStateMetaKey,
+		nodestore.TimerFireTokenMetaKey,
+		nodestore.TimerHeldMetaKey,
+	} {
+		delete(msg.GetMetadata(), key)
+	}
+}
+
+func timerStateString(state map[string]interface{}, key, fallback string) string {
+	if state == nil {
+		return fallback
+	}
+	if value, ok := state[key].(string); ok {
+		return value
+	}
+	return fallback
+}
+
+// executeDurableControl turns a materialized timer row back into node
+// behavior using the snapshot captured when the timer was armed. Keeping the
+// op definitions in the row preserves the arming deploy's semantics across a
+// restart or redeploy.
+func (n *TriggerNode) executeDurableControl(ctx context.Context, input nodestore.MessageInterface, action string) (nodestore.MessageInterface, error) {
+	state, _ := input.GetMetadata()[nodestore.TimerStateMetaKey].(map[string]interface{})
+	fireToken, _ := input.GetMetadata()[nodestore.TimerFireTokenMetaKey].(string)
+	stripTriggerTimerMetadata(input)
+	port := "output_1"
+	if action == triggerTimerActionOp2 && n.config.Outputs == 2 {
+		port = "output_2"
+	}
+	if statePort := timerStateString(state, "port", ""); statePort != "" {
+		port = statePort
+	}
+	switch action {
+	case triggerTimerActionOp2:
+		kind := timerStateString(state, "op2type", n.config.Op2Type)
+		raw := timerStateString(state, "op2", n.config.Op2)
+		input.SetPayload(n.opValue(kind, raw, input))
+		input.GetMetadata()[triggerTimerPortKey] = port
+		return input, nil
+	case triggerTimerActionLoop:
+		kind := timerStateString(state, "op1type", n.config.Op1Type)
+		raw := timerStateString(state, "op1", n.config.Op1)
+		interval := time.Duration(parseStateNumber(state, "interval_ms", 0) * float64(time.Millisecond))
+		if interval > 0 {
+			if err := n.putDurableLoopTimer(ctx, input, interval, kind, raw, fireToken); err != nil {
+				return nil, err
+			}
+		}
+		input.SetPayload(n.opValue(kind, raw, input))
+		input.GetMetadata()[triggerTimerPortKey] = "output_1"
+		return input, nil
+	case triggerTimerActionBlock:
+		return nil, nil
+	default:
+		return nil, nil
+	}
+}
+
+func parseStateNumber(state map[string]interface{}, key string, fallback float64) float64 {
+	if state == nil {
+		return fallback
+	}
+	if value, ok := nodebase.ParseNumeric(state[key]); ok {
+		return value
+	}
+	return fallback
+}
+
+func cloneTimerBranch(input nodestore.MessageInterface) nodestore.MessageInterface {
+	branch := nodebase.ClonePayload(input)
+	if branch == nil {
+		return nil
+	}
+	parent := nodestore.TravelInstanceID(input)
+	if parent == "" {
+		parent = input.GetID()
+	}
+	nodestore.SetTravelParentInstanceID(branch, parent)
+	nodestore.SetTravelInstanceID(branch, nodebase.GenerateID())
+	return branch
+}
+
 // Execute emits op1 immediately (returned as the output, routed to
 // output_1 by SelectPorts) and arms/rearms the follow-up per the
 // then-mode: wait (op2 after the delay), loop (resend op1 every
@@ -280,11 +395,16 @@ func (n *TriggerNode) Execute(ctx context.Context, input nodestore.MessageInterf
 	if input == nil {
 		return nil, fmt.Errorf("trigger node: nil input message")
 	}
+	if action := triggerTimerAction(input); action != "" {
+		return n.executeDurableControl(ctx, input, action)
+	}
 	state := n.state()
 	topic := n.topic(input)
 
 	if n.isReset(input) {
-		n.clearTopic(state, topic)
+		if err := n.clearTopic(ctx, state, topic); err != nil {
+			return nil, err
+		}
 		return nil, nil // reset forwards nothing
 	}
 
@@ -293,23 +413,29 @@ func (n *TriggerNode) Execute(ctx context.Context, input nodestore.MessageInterf
 
 	switch mode {
 	case modeBlock:
-		if n.pending(state, topic) {
+		if n.pending(ctx, state, topic) {
 			return nil, nil // still blocked — the message is dropped
 		}
-		n.markBlocked(state, topic)
+		if err := n.markBlocked(ctx, state, topic, input, delay <= 0); err != nil {
+			return nil, err
+		}
 		if delay > 0 {
 			// Held with a timeout: the block releases on its own and
 			// the second output fires.
-			n.armOp2Timer(state, topic, time.Duration(delay*float64(n.unit())), input)
+			if err := n.armOp2Timer(ctx, state, topic, time.Duration(delay*float64(n.unit())), input); err != nil {
+				return nil, err
+			}
 		}
 	case modeLoop:
 		if delay == 0 {
 			// A zero interval degenerates to the blocked sentinel
 			// (Node-RED's tout = 0).
-			if n.pending(state, topic) {
+			if n.pending(ctx, state, topic) {
 				return nil, nil
 			}
-			n.markBlocked(state, topic)
+			if err := n.markBlocked(ctx, state, topic, input, true); err != nil {
+				return nil, err
+			}
 			break
 		}
 		// Each new message re-emits op1 and restarts the interval.
@@ -318,11 +444,15 @@ func (n *TriggerNode) Execute(ctx context.Context, input nodestore.MessageInterf
 			return nil, fmt.Errorf("trigger node: cannot clone input message")
 		}
 		out.SetPayload(n.opValue(n.config.Op1Type, n.config.Op1, input))
-		n.armLoop(state, topic, absDuration(delay, n.unit()), out)
+		if err := n.armLoop(ctx, state, topic, absDuration(delay, n.unit()), out); err != nil {
+			return nil, err
+		}
 		return out, nil
 	default: // modeWait
 		if delay > 0 {
-			n.armOp2Timer(state, topic, time.Duration(delay*float64(n.unit())), input)
+			if err := n.armOp2Timer(ctx, state, topic, time.Duration(delay*float64(n.unit())), input); err != nil {
+				return nil, err
+			}
 		}
 	}
 
@@ -334,8 +464,16 @@ func (n *TriggerNode) Execute(ctx context.Context, input nodestore.MessageInterf
 	return out, nil
 }
 
-// SelectPorts routes the immediate output (op1) to output_1 only.
+// SelectPorts routes the immediate output (op1) to output_1 only. A
+// materialized op2 control carries a private port hint; consuming it here
+// keeps the internal key off downstream user messages.
 func (n *TriggerNode) SelectPorts(input, output nodestore.MessageInterface) []string {
+	if output != nil && output.GetMetadata() != nil {
+		if port, ok := output.GetMetadata()[triggerTimerPortKey].(string); ok && port != "" {
+			delete(output.GetMetadata(), triggerTimerPortKey)
+			return []string{port}
+		}
+	}
 	return []string{"output_1"}
 }
 
@@ -409,29 +547,106 @@ func (n *TriggerNode) isReset(input nodestore.MessageInterface) bool {
 }
 
 // pending reports whether the topic has an armed timer or a block.
-func (n *TriggerNode) pending(state *triggerState, topic string) bool {
+func (n *TriggerNode) pending(ctx context.Context, state *triggerState, topic string) bool {
+	if service := n.timerService(); service != nil {
+		rows, err := service.ListTimers(ctx, n.workflowID, n.GetID(), triggerTimerGroup(topic))
+		if err == nil {
+			return len(rows) > 0
+		}
+	}
 	state.mu.Lock()
 	defer state.mu.Unlock()
 	ts, ok := state.topics[topic]
 	return ok && ts != nil && (ts.timer != nil || ts.blocked)
 }
 
-// markBlocked records the wait-to-be-reset sentinel for the topic.
-func (n *TriggerNode) markBlocked(state *triggerState, topic string) {
+// markBlocked records the wait-to-be-reset sentinel for the topic. With
+// durable timers the zero-deadline block is itself a durable zero-due row;
+// positive block timeouts are represented by their op2 row instead.
+func (n *TriggerNode) markBlocked(ctx context.Context, state *triggerState, topic string, input nodestore.MessageInterface, persist bool) error {
 	state.mu.Lock()
-	defer state.mu.Unlock()
 	ts := state.topics[topic]
 	if ts == nil {
 		ts = &topicState{}
 		state.topics[topic] = ts
 	}
 	ts.blocked = true
+	state.mu.Unlock()
+	service := n.timerService()
+	if service == nil || !persist {
+		return nil
+	}
+	branch := cloneTimerBranch(input)
+	if branch == nil {
+		return fmt.Errorf("trigger node: cannot clone input message")
+	}
+	if input.GetID() == "" {
+		input.SetID(nodebase.GenerateID())
+	}
+	return service.PutTimer(ctx, &nodestore.RunTimer{
+		WorkflowID: n.workflowID,
+		NodeID:     n.GetID(),
+		Key:        "block:" + input.GetID(),
+		Group:      triggerTimerGroup(topic),
+		Action:     triggerTimerActionBlock,
+		Payload:    branch,
+		State: map[string]interface{}{
+			"topic": topic,
+		},
+	})
+}
+
+// triggerLoopKey makes schedule retries idempotent while still giving every
+// materialized fire a fresh logical generation key.
+func triggerLoopKey(input nodestore.MessageInterface, fireToken string) string {
+	if fireToken != "" {
+		return input.GetID() + ":" + fireToken
+	}
+	return input.GetID()
+}
+
+// putDurableLoopTimer stores one loop iteration. Each generation gets a
+// unique key so completing the current fire cannot delete the next interval
+// scheduled in the same write-set.
+func (n *TriggerNode) putDurableLoopTimer(ctx context.Context, input nodestore.MessageInterface, interval time.Duration, op1Type, op1, fireToken string) error {
+	service := n.timerService()
+	if service == nil {
+		return nil
+	}
+	branch := cloneTimerBranch(input)
+	if branch == nil {
+		return fmt.Errorf("trigger node: cannot clone loop message")
+	}
+	topic := n.topic(input)
+	return service.PutTimer(ctx, &nodestore.RunTimer{
+		WorkflowID: n.workflowID,
+		NodeID:     n.GetID(),
+		Key:        "loop:" + triggerLoopKey(input, fireToken),
+		Group:      triggerTimerGroup(topic),
+		Action:     triggerTimerActionLoop,
+		Port:       "output_1",
+		DueAt:      time.Now().UTC().Add(interval),
+		Payload:    branch,
+		State: map[string]interface{}{
+			"topic":       topic,
+			"op1type":     op1Type,
+			"op1":         op1,
+			"interval_ms": float64(interval) / float64(time.Millisecond),
+			"port":        "output_1",
+		},
+	})
 }
 
 // armLoop (re)starts the resend interval for the topic: every tick
 // re-emits a clone of the op1 message on output_1 (re-evaluating a
 // "date" payload so each resend carries a fresh timestamp).
-func (n *TriggerNode) armLoop(state *triggerState, topic string, interval time.Duration, out nodestore.MessageInterface) {
+func (n *TriggerNode) armLoop(ctx context.Context, state *triggerState, topic string, interval time.Duration, out nodestore.MessageInterface) error {
+	if service := n.timerService(); service != nil {
+		if err := service.CancelTimers(ctx, n.workflowID, n.GetID(), triggerTimerGroup(topic), ""); err != nil {
+			return err
+		}
+		return n.putDurableLoopTimer(ctx, out, interval, n.config.Op1Type, n.config.Op1, "")
+	}
 	state.mu.Lock()
 	ts := state.topics[topic]
 	if ts == nil {
@@ -445,6 +660,7 @@ func (n *TriggerNode) armLoop(state *triggerState, topic string, interval time.D
 	metadata := nodebase.CloneMetadata(out)
 	ts.timer = time.AfterFunc(interval, func() { n.loopTick(state, ts, topic, interval, metadata, out.GetPayload()) })
 	state.mu.Unlock()
+	return nil
 }
 
 // loopTick emits one resend and reschedules itself while the topic
@@ -492,16 +708,58 @@ func (n *TriggerNode) unit() time.Duration {
 // armOp2Timer starts (or, with extend, restarts) the timer that emits
 // op2 when it expires — the wait-mode delay and the block-mode release.
 // Without extend an already-pending timer is left untouched.
-func (n *TriggerNode) armOp2Timer(state *triggerState, topic string, delay time.Duration, input nodestore.MessageInterface) {
+func (n *TriggerNode) armOp2Timer(ctx context.Context, state *triggerState, topic string, delay time.Duration, input nodestore.MessageInterface) error {
+	if service := n.timerService(); service != nil {
+		rows, err := service.ListTimers(ctx, n.workflowID, n.GetID(), triggerTimerGroup(topic))
+		if err != nil {
+			return err
+		}
+		if len(rows) > 0 && !n.config.Extend {
+			return nil
+		}
+		if len(rows) > 0 {
+			if err := service.CancelTimers(ctx, n.workflowID, n.GetID(), triggerTimerGroup(topic), ""); err != nil {
+				return err
+			}
+		}
+		armed := cloneTimerBranch(input)
+		if armed == nil {
+			return fmt.Errorf("trigger node: cannot clone input message")
+		}
+		if input.GetID() == "" {
+			input.SetID(nodebase.GenerateID())
+		}
+		port := "output_1"
+		if n.config.Outputs == 2 {
+			port = "output_2"
+		}
+		return service.PutTimer(ctx, &nodestore.RunTimer{
+			WorkflowID: n.workflowID,
+			NodeID:     n.GetID(),
+			Key:        "op2:" + topic,
+			Group:      triggerTimerGroup(topic),
+			Action:     triggerTimerActionOp2,
+			Port:       port,
+			DueAt:      time.Now().UTC().Add(delay),
+			Payload:    armed,
+			State: map[string]interface{}{
+				"topic":   topic,
+				"op2type": n.config.Op2Type,
+				"op2":     n.config.Op2,
+				"port":    port,
+			},
+		})
+	}
+
 	state.mu.Lock()
 	defer state.mu.Unlock()
 
 	if ts, ok := state.topics[topic]; ok && ts.timer != nil {
 		if !n.config.Extend {
-			return // pending timer keeps its original deadline
+			return nil // pending timer keeps its original deadline
 		}
 		ts.timer.Reset(delay)
-		return
+		return nil
 	}
 
 	ts := state.topics[topic]
@@ -514,7 +772,7 @@ func (n *TriggerNode) armOp2Timer(state *triggerState, topic string, delay time.
 	// time (Node-RED's pay: the message that armed the timer).
 	armed := nodebase.ClonePayload(input)
 	if armed == nil {
-		return
+		return nil
 	}
 	ts.timer = time.AfterFunc(delay, func() {
 		state.mu.Lock()
@@ -522,6 +780,7 @@ func (n *TriggerNode) armOp2Timer(state *triggerState, topic string, delay time.
 		state.mu.Unlock()
 		n.emitOp2(metadata, armed)
 	})
+	return nil
 }
 
 // emitOp2 sends the second output: output_2 when the node has two
@@ -538,9 +797,8 @@ func (n *TriggerNode) emitOp2(metadata map[string]interface{}, armed nodestore.M
 
 // clearTopic stops the pending timer/block — the message's topic only
 // when bytopic is set, otherwise all of them.
-func (n *TriggerNode) clearTopic(state *triggerState, topic string) {
+func (n *TriggerNode) clearTopic(ctx context.Context, state *triggerState, topic string) error {
 	state.mu.Lock()
-	defer state.mu.Unlock()
 	if n.config.ByTopic {
 		if ts, ok := state.topics[topic]; ok {
 			if ts.timer != nil {
@@ -548,14 +806,23 @@ func (n *TriggerNode) clearTopic(state *triggerState, topic string) {
 			}
 			delete(state.topics, topic)
 		}
-		return
-	}
-	for k, ts := range state.topics {
-		if ts.timer != nil {
-			ts.timer.Stop()
+	} else {
+		for k, ts := range state.topics {
+			if ts.timer != nil {
+				ts.timer.Stop()
+			}
+			delete(state.topics, k)
 		}
-		delete(state.topics, k)
 	}
+	state.mu.Unlock()
+	if service := n.timerService(); service != nil {
+		group := ""
+		if n.config.ByTopic {
+			group = triggerTimerGroup(topic)
+		}
+		return service.CancelTimers(ctx, n.workflowID, n.GetID(), group, "")
+	}
+	return nil
 }
 
 // topic returns the timer group key: Metadata["topic"] when bytopic is

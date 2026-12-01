@@ -30,6 +30,11 @@ type session struct {
 	id      string
 	conn    *websocket.Conn
 	writeMu sync.Mutex
+	// subs is the set of topic names this session subscribed to (scoped
+	// to the session's workflow). Topic subscriptions are independent of
+	// the widget scope: a stopped or widget-less workflow still streams
+	// topic frames, and topic-subscribed sessions survive undeploy.
+	subs map[string]bool
 }
 
 // send writes one JSON text frame to the session.
@@ -70,11 +75,55 @@ type Hub struct {
 	host           nodebase.NodeHost
 	auth           func(r *http.Request) (string, bool)
 	allowedOrigins []string
+	sameOriginOnly bool
+	snapshotter    func(workflowID, topic string) (interface{}, bool)
 	mux            *http.ServeMux
 	unbind         func()
 
 	mu     sync.Mutex
 	scopes map[string]*scope
+	// topicSessions tracks sessions with topic subscriptions per workflow,
+	// independent of widget scopes: badge-style topics must stream for
+	// stopped or widget-less workflows, whose scopes either never existed
+	// or were torn down on undeploy.
+	topicSessions map[string]map[string]*session
+}
+
+// SetTopicSnapshotter installs the domain-neutral topic snapshot hook.
+// Topics are opaque strings to the hub — the composition site (nodeadmin)
+// owns their semantics. The snapshotter answers a subscribe frame with
+// the topic's initial payload; ok=false rejects the subscription.
+func (h *Hub) SetTopicSnapshotter(fn func(workflowID, topic string) (interface{}, bool)) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.snapshotter = fn
+}
+
+// PublishTopic broadcasts one topic-update frame to every session of the
+// workflow subscribed to the topic. Payload is opaque to the hub.
+func (h *Hub) PublishTopic(workflowID, topic string, data interface{}) {
+	h.mu.Lock()
+	var sessions []*session
+	for _, s := range h.topicSessions[workflowID] {
+		if s.subs[topic] {
+			sessions = append(sessions, s)
+		}
+	}
+	h.mu.Unlock()
+	if len(sessions) == 0 {
+		return
+	}
+	msg := map[string]interface{}{
+		"type":     "topic-update",
+		"topic":    topic,
+		"workflow": workflowID,
+		"data":     data,
+	}
+	for _, s := range sessions {
+		if err := s.send(context.Background(), msg); err != nil {
+			h.detach(workflowID, s)
+		}
+	}
 }
 
 // WorkflowActivated is the deploy-observer notification a host wires
@@ -147,7 +196,12 @@ func (h *Hub) clear(workflowID string) {
 			"type":   "close",
 			"reason": "undeployed",
 		})
-		_ = s.conn.Close(websocket.StatusGoingAway, "workflow undeployed")
+		// Topic-subscribed sessions keep their connection: their data
+		// stream is scope-independent and stopped-workflow visibility is
+		// part of the topic contract. Widget-only sessions close as before.
+		if len(s.subs) == 0 {
+			_ = s.conn.Close(websocket.StatusGoingAway, "workflow undeployed")
+		}
 	}
 }
 
@@ -227,6 +281,7 @@ func (h *Hub) attach(workflowID string, conn *websocket.Conn) (*client, Manifest
 	s := &session{
 		id:   fmt.Sprintf("dash-%d", sc.seq),
 		conn: conn,
+		subs: map[string]bool{},
 	}
 	sc.sessions[s.id] = s
 	manifest := Manifest{
@@ -237,6 +292,39 @@ func (h *Hub) attach(workflowID string, conn *websocket.Conn) (*client, Manifest
 	return &client{session: s, hub: h, flow: workflowID}, manifest, true
 }
 
+// attachTopic registers conn as a topic-capable session for workflowID
+// without requiring a widget scope — the multiplexed-realtime path for
+// clients whose workflow may be stopped or widget-less. The session is
+// also registered in the scope when one exists so widget traffic reaches
+// it exactly like a legacy connection.
+func (h *Hub) attachTopic(workflowID string, conn *websocket.Conn) *client {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	bucket := h.topicSessions[workflowID]
+	if bucket == nil {
+		bucket = map[string]*session{}
+		h.topicSessions[workflowID] = bucket
+	}
+	s := &session{
+		id:   fmt.Sprintf("topic-%d", len(bucket)+len(h.scopes)+1),
+		conn: conn,
+		subs: map[string]bool{},
+	}
+	// Unique-enough session id inside the workflow bucket: append until free.
+	for i := 0; ; i++ {
+		candidate := fmt.Sprintf("topic-%d", i)
+		if bucket[candidate] == nil {
+			s.id = candidate
+			break
+		}
+	}
+	bucket[s.id] = s
+	if sc := h.scopes[workflowID]; sc != nil {
+		sc.sessions[s.id] = s
+	}
+	return &client{session: s, hub: h, flow: workflowID}
+}
+
 // detach removes a session (called when the read loop ends or a
 // broadcast finds a dead socket).
 func (h *Hub) detach(workflowID string, s *session) {
@@ -245,6 +333,14 @@ func (h *Hub) detach(workflowID string, s *session) {
 	if sc := h.scopes[workflowID]; sc != nil {
 		if sc.sessions[s.id] == s {
 			delete(sc.sessions, s.id)
+		}
+	}
+	if bucket := h.topicSessions[workflowID]; bucket != nil {
+		if bucket[s.id] == s {
+			delete(bucket, s.id)
+		}
+		if len(bucket) == 0 {
+			delete(h.topicSessions, workflowID)
 		}
 	}
 }
