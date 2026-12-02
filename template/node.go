@@ -103,7 +103,6 @@ var schema = map[string]interface{}{
 			"default": "str",
 		},
 	},
-	"required": []string{"template"},
 }
 
 // TemplateConfig holds configuration for the template node, mirroring

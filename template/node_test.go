@@ -7,6 +7,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/dracory/nodebase"
 	nodestore "github.com/dracory/nodestore"
 )
 
@@ -81,6 +82,12 @@ func TestTemplateSchemaCodeEditor(t *testing.T) {
 	if templateProp["codeModeField"] != "editorFormat" {
 		t.Fatalf("template code editor should be controlled by editorFormat, got %#v", templateProp["codeModeField"])
 	}
+	required, _ := schema["required"].([]string)
+	for _, key := range required {
+		if key == "template" {
+			t.Fatal("template must stay optional so an empty template can use the runtime message override")
+		}
+	}
 
 	editorFormat := props["editorFormat"].(map[string]interface{})
 	if editorFormat["default"] != "handlebars" {
@@ -124,7 +131,7 @@ func TestTemplateFormatBoundary(t *testing.T) {
 
 	// Node-RED uses format=handlebars as an editor highlighting preference.
 	// Without an explicit legacy syntax it must not be mistaken for the old
-	// GoFlow format alias.
+	// output-oriented format alias.
 	nr := newNode(&TemplateConfig{Template: `payload={{payload}}`, Format: "handlebars"})
 	nrMsg := nodestore.NewMessage().SetPayload("foo")
 	if _, err := nr.Execute(context.Background(), nrMsg); err != nil {
@@ -132,5 +139,29 @@ func TestTemplateFormatBoundary(t *testing.T) {
 	}
 	if got := nrMsg.GetPayload(); got != "payload=foo" {
 		t.Fatalf("Node-RED format handlebars should keep mustache rendering, got %v", got)
+	}
+}
+
+func TestTemplateEditorFormatDoesNotChangeExecution(t *testing.T) {
+	reg, ok := nodebase.RegisteredNode("template")
+	if !ok {
+		t.Fatal("template type not registered")
+	}
+	for _, editorFormat := range []string{"handlebars", "html", "json", "javascript", "css", "markdown", "php", "python", "sql", "yaml", "text"} {
+		executor, err := reg.Factory(nodestore.NewNode("t-"+editorFormat, "template").SetData(map[string]interface{}{
+			"template":     "first {{payload}}\nsecond line",
+			"syntax":       "mustache",
+			"editorFormat": editorFormat,
+		}), nil)
+		if err != nil {
+			t.Fatalf("factory with editorFormat %q failed: %v", editorFormat, err)
+		}
+		msg := nodestore.NewMessage().SetPayload("café")
+		if _, err := executor.Execute(context.Background(), msg); err != nil {
+			t.Fatalf("execute with editorFormat %q failed: %v", editorFormat, err)
+		}
+		if got := msg.GetPayload(); got != "first café\nsecond line" {
+			t.Fatalf("editorFormat %q changed execution output: %v", editorFormat, got)
+		}
 	}
 }
