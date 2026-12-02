@@ -29,5 +29,6 @@ This node is registered as `inject` and runs as part of a workflow. Its exact ru
 ## Implementation
 
 - `node.go` contains the executor, validation, schema, and registration.
+- Payload type and repeat mode wire values are exposed as `PayloadType...` and `RepeatType...` constants so flow-constructing code does not need to repeat string literals.
 - `editor.html` contains the editor integration.
 - `node_test.go`, when present, contains behavioral tests.

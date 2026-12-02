@@ -20,6 +20,47 @@ import (
 //go:embed editor.html
 var editorHTML string
 
+// Payload type values accepted by InjectConfig.PayloadType. The
+// string legacy value is retained for imported Node-RED configs.
+const (
+	PayloadTypeTimestamp     = "timestamp"
+	PayloadTypeDate          = "date"
+	PayloadTypeJSON          = "json"
+	PayloadTypeString        = "string"
+	PayloadTypeStringLegacy  = "str"
+	PayloadTypeNumber        = "num"
+	PayloadTypeBoolean       = "bool"
+	PayloadTypeEnvironment   = "env"
+	PayloadTypeRandomInteger = "randomInteger"
+	PayloadTypeRandomDecimal = "randomDecimal"
+	PayloadTypeJSONata       = "jsonata"
+)
+
+// Typed-input values used by Node-RED's props array. They are a
+// separate vocabulary from payloadType even when some wire values
+// currently share the same spelling.
+const (
+	TypedInputTypeString      = "str"
+	TypedInputTypeNumber      = "num"
+	TypedInputTypeBoolean     = "bool"
+	TypedInputTypeJSON        = "json"
+	TypedInputTypeEnvironment = "env"
+	TypedInputTypeMessage     = "msg"
+	TypedInputTypeDate        = "date"
+)
+
+// Repeat mode values accepted by InjectConfig.RepeatType.
+const (
+	RepeatTypeNone     = "none"
+	RepeatTypeInterval = "interval"
+	RepeatTypeTimes    = "times"
+)
+
+const (
+	randomPayloadDefaultMin = 0
+	randomPayloadDefaultMax = 100
+)
+
 func factory(n nodestore.NodeInterface, e nodebase.NodeHost) (nodebase.NodeExecutor, error) {
 	c := new(InjectConfig)
 	if err := nodebase.DecodeConfig(n, c); err != nil {
@@ -46,54 +87,54 @@ func init() {
 }
 
 // schema is the JSON schema the editor serves for the inject node.
-var schema = map[string]interface{}{
+var schema = map[string]any{
 	"type": "object",
-	"properties": map[string]interface{}{
-		"payloadType": map[string]interface{}{
+	"properties": map[string]any{
+		"payloadType": map[string]any{
 			"type":  "string",
 			"title": "Payload Type",
-			"enum":  []string{"timestamp", "date", "json", "string", "num", "bool", "env", "randomInteger", "randomDecimal"},
-			"options": []map[string]interface{}{
-				{"value": "timestamp", "title": "timestamp", "description": "Current time in milliseconds"},
-				{"value": "date", "title": "date", "description": "Current time in milliseconds, matching Node-RED's date choice"},
-				{"value": "json", "title": "json", "description": "Parse the payload field as JSON"},
-				{"value": "string", "title": "string", "description": "Use the payload field as literal text"},
-				{"value": "num", "title": "number", "description": "Parse the payload field as a number"},
-				{"value": "bool", "title": "boolean", "description": "Parse the payload field as true or false"},
-				{"value": "env", "title": "environment variable", "description": "Read the environment variable named by the payload field"},
-				{"value": "randomInteger", "title": "random integer", "description": "Generate a whole number between Minimum and Maximum, inclusive"},
-				{"value": "randomDecimal", "title": "random decimal", "description": "Generate a decimal number between Minimum and Maximum"},
+			"enum":  []string{PayloadTypeTimestamp, PayloadTypeDate, PayloadTypeJSON, PayloadTypeString, PayloadTypeNumber, PayloadTypeBoolean, PayloadTypeEnvironment, PayloadTypeRandomInteger, PayloadTypeRandomDecimal},
+			"options": []map[string]any{
+				{"value": PayloadTypeTimestamp, "title": "timestamp", "description": "Current time in milliseconds"},
+				{"value": PayloadTypeDate, "title": "date", "description": "Current time in milliseconds, matching Node-RED's date choice"},
+				{"value": PayloadTypeJSON, "title": "json", "description": "Parse the payload field as JSON"},
+				{"value": PayloadTypeString, "title": "string", "description": "Use the payload field as literal text"},
+				{"value": PayloadTypeNumber, "title": "number", "description": "Parse the payload field as a number"},
+				{"value": PayloadTypeBoolean, "title": "boolean", "description": "Parse the payload field as true or false"},
+				{"value": PayloadTypeEnvironment, "title": "environment variable", "description": "Read the environment variable named by the payload field"},
+				{"value": PayloadTypeRandomInteger, "title": "random integer", "description": "Generate a whole number between Minimum and Maximum, inclusive"},
+				{"value": PayloadTypeRandomDecimal, "title": "random decimal", "description": "Generate a decimal number between Minimum and Maximum"},
 			},
-			"default": "timestamp",
+			"default": PayloadTypeTimestamp,
 			"order":   10,
 		},
-		"payload": map[string]interface{}{
+		"payload": map[string]any{
 			"type":        "string",
 			"format":      "textarea",
 			"title":       "Payload",
 			"description": "Data injected as the message — interpreted per Payload Type (unused for timestamp/date)",
 			"order":       20,
-			"hideIf":      map[string]interface{}{"payloadType": []string{"randomInteger", "randomDecimal"}},
+			"hideIf":      map[string]any{"payloadType": []string{PayloadTypeRandomInteger, PayloadTypeRandomDecimal}},
 		},
-		"randomMin": map[string]interface{}{
+		"randomMin": map[string]any{
 			"type":        "number",
 			"title":       "Minimum",
 			"description": "Lowest random value to generate",
-			"default":     0,
+			"default":     randomPayloadDefaultMin,
 			"step":        "any",
 			"order":       21,
-			"showIf":      map[string]interface{}{"payloadType": []string{"randomInteger", "randomDecimal"}},
+			"showIf":      map[string]any{"payloadType": []string{PayloadTypeRandomInteger, PayloadTypeRandomDecimal}},
 		},
-		"randomMax": map[string]interface{}{
+		"randomMax": map[string]any{
 			"type":        "number",
 			"title":       "Maximum",
 			"description": "Highest random value to generate",
-			"default":     100,
+			"default":     randomPayloadDefaultMax,
 			"step":        "any",
 			"order":       22,
-			"showIf":      map[string]interface{}{"payloadType": []string{"randomInteger", "randomDecimal"}},
+			"showIf":      map[string]any{"payloadType": []string{PayloadTypeRandomInteger, PayloadTypeRandomDecimal}},
 		},
-		"topic": map[string]interface{}{
+		"topic": map[string]any{
 			"type":        "string",
 			"title":       "Topic",
 			"description": "Optional topic stamped into the message metadata (Node-RED msg.topic)",
@@ -106,7 +147,7 @@ var schema = map[string]interface{}{
 			"default":     false,
 			"order":       40,
 		},
-		"onceDelay": map[string]interface{}{
+		"onceDelay": map[string]any{
 			"type":        "number",
 			"title":       "After a Delay of",
 			"description": "Seconds to wait before the initial inject (Node-RED's onceDelay, default 0.1)",
@@ -115,81 +156,81 @@ var schema = map[string]interface{}{
 			"order":       50,
 			"showIf":      map[string]string{"once": "true"},
 		},
-		"repeatType": map[string]interface{}{
+		"repeatType": map[string]any{
 			"type":    "string",
 			"title":   "Repeat",
-			"default": "none",
+			"default": RepeatTypeNone,
 			"order":   60,
-			"options": []map[string]interface{}{
-				{"value": "none", "title": "None",
+			"options": []map[string]any{
+				{"value": RepeatTypeNone, "title": "None",
 					"description": "No automatic repeat — fire manually or once on deploy"},
-				{"value": "interval", "title": "Interval",
+				{"value": RepeatTypeInterval, "title": "Interval",
 					"description": "Repeat every fixed period"},
-				{"value": "times", "title": "At Specific Times",
+				{"value": RepeatTypeTimes, "title": "At Specific Times",
 					"description": "Fire at up to three times of day, optionally on selected weekdays"},
 			},
 		},
-		"interval": map[string]interface{}{
+		"interval": map[string]any{
 			"type":        "number",
 			"title":       "Interval",
 			"description": "Repeat period in Interval Units; 0 = no repeat",
 			"default":     0,
 			"order":       70,
-			"showIf":      map[string]string{"repeatType": "interval"},
+			"showIf":      map[string]string{"repeatType": RepeatTypeInterval},
 		},
-		"intervalUnits": map[string]interface{}{
+		"intervalUnits": map[string]any{
 			"type":        "string",
 			"title":       "Interval Units",
 			"enum":        []string{"s", "min", "hr", "day"},
 			"default":     "s",
 			"description": "Time unit for the repeat interval",
 			"order":       80,
-			"showIf":      map[string]string{"repeatType": "interval"},
+			"showIf":      map[string]string{"repeatType": RepeatTypeInterval},
 		},
-		"times": map[string]interface{}{
+		"times": map[string]any{
 			"type":        "array",
 			"title":       "Times",
 			"description": "Times of day to fire (Node-RED's \"at a specific time\") — up to three entries",
 			"order":       90,
-			"items": map[string]interface{}{
+			"items": map[string]any{
 				"type": "object",
-				"properties": map[string]interface{}{
-					"time": map[string]interface{}{
+				"properties": map[string]any{
+					"time": map[string]any{
 						"type":        "string",
 						"title":       "Time",
 						"description": "Time of day, 24h local time — \"HH:MM\" (optional \":SS\")",
 					},
-					"days": map[string]interface{}{
+					"days": map[string]any{
 						"type":        "array",
 						"title":       "Weekdays",
 						"description": "Optional weekday filter — 0=Sunday to 6=Saturday; empty fires every day",
-						"items": map[string]interface{}{
+						"items": map[string]any{
 							"type": "integer",
 							"enum": []int{0, 1, 2, 3, 4, 5, 6},
 						},
 					},
 				},
 			},
-			"showIf": map[string]string{"repeatType": "times"},
+			"showIf": map[string]string{"repeatType": RepeatTypeTimes},
 		},
-		"props": map[string]interface{}{
+		"props": map[string]any{
 			"type":        "array",
 			"title":       "Properties",
 			"description": "Node-RED-style message properties to inject — each {p, v, vt}. \"payload\" sets msg.Payload, \"topic\" the topic, other names land in message metadata.",
 			"order":       100,
-			"items": map[string]interface{}{
+			"items": map[string]any{
 				"type": "object",
-				"properties": map[string]interface{}{
+				"properties": map[string]any{
 					"p": map[string]string{
 						"type":  "string",
 						"title": "Property",
 					},
-					"v": map[string]interface{}{
+					"v": map[string]any{
 						"type":            "string",
 						"title":           "Value",
 						"format":          "typedinput",
 						"typeField":       "vt",
-						"typedInputTypes": []string{"str", "num", "bool", "json", "env", "msg", "date"},
+						"typedInputTypes": []string{TypedInputTypeString, TypedInputTypeNumber, TypedInputTypeBoolean, TypedInputTypeJSON, TypedInputTypeEnvironment, TypedInputTypeMessage, TypedInputTypeDate},
 					},
 				},
 			},
@@ -201,7 +242,8 @@ var schema = map[string]interface{}{
 type InjectConfig struct {
 	// Payload is the message data — interpreted per PayloadType
 	Payload string `json:"payload"`
-	// PayloadType selects how Payload is interpreted: "timestamp"
+	// PayloadType selects how Payload is interpreted (use the
+	// PayloadType... constants): "timestamp"
 	// (current time in ms, Node-RED's default), "date" (same),
 	// "json" (parsed), "string"/"str" (literal text), "num" (parsed
 	// number), "bool" ("true"/"false"), "env" (Payload names the
@@ -213,8 +255,8 @@ type InjectConfig struct {
 	// payloads. Numeric strings are accepted like other loosely
 	// serialized numeric fields; missing or invalid values default to
 	// 0 and 100 respectively.
-	RandomMin interface{} `json:"randomMin"`
-	RandomMax interface{} `json:"randomMax"`
+	RandomMin any `json:"randomMin"`
+	RandomMax any `json:"randomMax"`
 	// Topic is stamped into Metadata["topic"] on every injected message
 	// (Node-RED msg.topic)
 	Topic string `json:"topic"`
@@ -223,8 +265,9 @@ type InjectConfig struct {
 	// OnceDelay delays the Once fire by this many seconds — the
 	// Node-RED field name, serialized as a number in exports (strings
 	// are accepted too). 0 or absent fires immediately.
-	OnceDelay interface{} `json:"onceDelay"`
-	// RepeatType is the editor's repeat-mode selector:
+	OnceDelay any `json:"onceDelay"`
+	// RepeatType is the editor's repeat-mode selector (use the
+	// RepeatType... constants):
 	// "none" | "interval" | "times". It is a UI hint only — at run
 	// time the populated fields decide (see repeatMode), so imported
 	// configs that carry Node-RED's repeat/crontab fields still
@@ -233,7 +276,7 @@ type InjectConfig struct {
 	// Repeat is Node-RED's repeat field — the fixed interval in
 	// seconds (serialized as a string in exports). Used when Interval
 	// is unset.
-	Repeat interface{} `json:"repeat"`
+	Repeat any `json:"repeat"`
 	// Crontab is Node-RED's cron field — one or more "M H * * DOW"
 	// expressions (a leading seconds field is also accepted), split by
 	// newline or ";". Parsed into time-of-day entries on deploy when
@@ -310,9 +353,9 @@ type InjectNode struct {
 	payload         nodestore.MessageInterface // pre-parsed payload template
 	payloadType     string
 	payloadTemplate string
-	propMetadata    map[string]interface{} // extra props entries → metadata
-	topic           string                 // resolved topic (config or props)
-	localSchedule   *injectSchedule        // schedule slot used when no host is wired
+	propMetadata    map[string]any  // extra props entries → metadata
+	topic           string          // resolved topic (config or props)
+	localSchedule   *injectSchedule // schedule slot used when no host is wired
 	localOnce       sync.Once
 }
 
@@ -343,7 +386,7 @@ func (s *injectSchedule) addTimer(t *time.Timer) {
 // payload type. Called per fire so "timestamp" reflects the fire time,
 // not the deploy time (Node-RED behavior).
 func (n *InjectNode) buildPayload() nodestore.MessageInterface {
-	metadata := map[string]interface{}{"origin": "inject"}
+	metadata := map[string]any{"origin": "inject"}
 	if n.topic != "" {
 		metadata["topic"] = n.topic
 	}
@@ -352,23 +395,23 @@ func (n *InjectNode) buildPayload() nodestore.MessageInterface {
 	}
 	msg := nodestore.NewMessage().SetMetadata(metadata).SetTimestamp(time.Now())
 
-	var data interface{}
+	var data any
 	switch n.payloadType {
-	case "timestamp", "date":
+	case PayloadTypeTimestamp, PayloadTypeDate:
 		data = float64(time.Now().UnixMilli())
-	case "string", "str":
+	case PayloadTypeString, PayloadTypeStringLegacy:
 		data = n.payloadTemplate
-	case "num":
+	case PayloadTypeNumber:
 		if f, err := strconv.ParseFloat(strings.TrimSpace(n.payloadTemplate), 64); err == nil {
 			data = f
 		} else {
 			data = float64(0)
 		}
-	case "bool":
+	case PayloadTypeBoolean:
 		data = strings.TrimSpace(n.payloadTemplate) == "true"
-	case "env":
+	case PayloadTypeEnvironment:
 		data = os.Getenv(n.payloadTemplate)
-	case "randomInteger":
+	case PayloadTypeRandomInteger:
 		lo, hi := n.randomRange()
 		integerLo := math.Ceil(lo)
 		integerHi := math.Floor(hi)
@@ -382,10 +425,10 @@ func (n *InjectNode) buildPayload() nodestore.MessageInterface {
 			}
 			data = integerLo + offset
 		}
-	case "randomDecimal":
+	case PayloadTypeRandomDecimal:
 		lo, hi := n.randomRange()
 		data = lo + rand.Float64()*(hi-lo)
-	case "jsonata":
+	case PayloadTypeJSONata:
 		// Node-RED evaluates the payload expression against the message
 		// being injected (the resolved props above are in scope); an
 		// expression that fails or is undefined injects no payload.
@@ -405,13 +448,13 @@ func (n *InjectNode) buildPayload() nodestore.MessageInterface {
 // reversed endpoints are swapped so the generated value is always
 // between the two configured numbers.
 func (n *InjectNode) randomRange() (float64, float64) {
-	lo := float64(0)
+	lo := float64(randomPayloadDefaultMin)
 	if n.config.RandomMin != nil {
 		if v, ok := nodebase.ParseNumeric(n.config.RandomMin); ok && !math.IsInf(v, 0) {
 			lo = v
 		}
 	}
-	hi := float64(100)
+	hi := float64(randomPayloadDefaultMax)
 	if n.config.RandomMax != nil {
 		if v, ok := nodebase.ParseNumeric(n.config.RandomMax); ok && !math.IsInf(v, 0) {
 			hi = v
@@ -459,16 +502,16 @@ func (n *InjectNode) Execute(ctx context.Context, input nodestore.MessageInterfa
 		default:
 			// custom message property → metadata
 			if n.propMetadata == nil {
-				n.propMetadata = map[string]interface{}{}
+				n.propMetadata = map[string]any{}
 			}
 			n.propMetadata[p.P] = propValue(p.VT, p.V)
 		}
 	}
 	if n.payloadType == "" {
 		if n.payloadTemplate == "" {
-			n.payloadType = "timestamp"
+			n.payloadType = PayloadTypeTimestamp
 		} else {
-			n.payloadType = "json"
+			n.payloadType = PayloadTypeJSON
 		}
 	}
 	n.payload = n.buildPayload()
@@ -483,7 +526,7 @@ func (n *InjectNode) Execute(ctx context.Context, input nodestore.MessageInterfa
 	}
 	sched.mu.Unlock()
 	if already {
-		return nodestore.NewMessage().SetPayload(map[string]interface{}{"status": "armed"}).SetTimestamp(time.Now()), nil
+		return nodestore.NewMessage().SetPayload(map[string]any{"status": "armed"}).SetTimestamp(time.Now()), nil
 	}
 
 	// Node-RED semantics: with once set the repeat schedule is armed
@@ -514,7 +557,7 @@ func (n *InjectNode) Execute(ctx context.Context, input nodestore.MessageInterfa
 		startRepeater()
 	}
 
-	return nodestore.NewMessage().SetPayload(map[string]interface{}{"status": "armed"}).SetTimestamp(time.Now()), nil
+	return nodestore.NewMessage().SetPayload(map[string]any{"status": "armed"}).SetTimestamp(time.Now()), nil
 }
 
 // intervalLoop fires the payload on every tick until stopped or the
@@ -546,7 +589,7 @@ func (n *InjectNode) Fire() {
 // fire injects a clone of the payload into the workflow.
 func (n *InjectNode) fire() {
 	// Fresh Metadata map per fire: InjectMessage mutates it (msgId)
-	metadata := make(map[string]interface{}, len(n.payload.GetMetadata()))
+	metadata := make(map[string]any, len(n.payload.GetMetadata()))
 	for k, v := range n.payload.GetMetadata() {
 		metadata[k] = v
 	}
@@ -557,24 +600,24 @@ func (n *InjectNode) fire() {
 
 // propValue coerces an InjectProp value by its vt code. Unknown or
 // unsupported types (jsonata, cred) pass through as the raw string.
-func propValue(vt, v string) interface{} {
+func propValue(vt, v string) any {
 	switch vt {
-	case "num":
+	case TypedInputTypeNumber:
 		if f, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil {
 			return f
 		}
 		return float64(0)
-	case "bool":
+	case TypedInputTypeBoolean:
 		return strings.TrimSpace(v) == "true"
-	case "json":
-		var data interface{}
+	case TypedInputTypeJSON:
+		var data any
 		if err := json.Unmarshal([]byte(v), &data); err == nil {
 			return data
 		}
 		return nil
-	case "env":
+	case TypedInputTypeEnvironment:
 		return os.Getenv(v)
-	case "date":
+	case TypedInputTypeDate:
 		return float64(time.Now().UnixMilli())
 	default: // str, msg, flow, global, bin, jsonata, cred
 		return v
@@ -603,7 +646,7 @@ func (n *InjectNode) schedule() *injectSchedule {
 		n.localOnce.Do(func() { n.localSchedule = &injectSchedule{} })
 		return n.localSchedule
 	}
-	return n.host.GetOrCreateNodeState(n.workflowID, n.GetID(), func() interface{} {
+	return n.host.GetOrCreateNodeState(n.workflowID, n.GetID(), func() any {
 		return &injectSchedule{}
 	}).(*injectSchedule)
 }
@@ -624,35 +667,35 @@ func (n *InjectNode) onceDelay() time.Duration {
 // and no repeatType — schedule the same way Node-RED would run them.
 func (n *InjectNode) repeatMode() string {
 	switch n.config.RepeatType {
-	case "interval":
-		return "interval"
-	case "times":
-		return "times"
-	case "none":
+	case RepeatTypeInterval:
+		return RepeatTypeInterval
+	case RepeatTypeTimes:
+		return RepeatTypeTimes
+	case RepeatTypeNone:
 		if v, ok := nodebase.ParseNumeric(n.config.Repeat); ok && v > 0 {
-			return "interval"
+			return RepeatTypeInterval
 		}
 		if strings.TrimSpace(n.config.Crontab) != "" && len(n.config.Times) == 0 {
-			return "times"
+			return RepeatTypeTimes
 		}
-		return "none"
+		return RepeatTypeNone
 	}
 	if n.config.Interval > 0 {
-		return "interval"
+		return RepeatTypeInterval
 	}
 	if v, ok := nodebase.ParseNumeric(n.config.Repeat); ok && v > 0 {
-		return "interval"
+		return RepeatTypeInterval
 	}
 	if len(n.config.Times) > 0 || strings.TrimSpace(n.config.Crontab) != "" {
-		return "times"
+		return RepeatTypeTimes
 	}
-	return "none"
+	return RepeatTypeNone
 }
 
 // repeatInterval resolves the fixed repeat period: Interval scaled by
 // IntervalUnits, or Node-RED's Repeat field (always seconds).
 func (n *InjectNode) repeatInterval() time.Duration {
-	if n.repeatMode() != "interval" {
+	if n.repeatMode() != RepeatTypeInterval {
 		return 0
 	}
 	if n.config.Interval > 0 {
@@ -675,7 +718,7 @@ type timeEntry struct {
 // unparseable entries are skipped). Capped at three entries like
 // Node-RED's UI.
 func (n *InjectNode) timeEntries() []timeEntry {
-	if n.repeatMode() != "times" {
+	if n.repeatMode() != RepeatTypeTimes {
 		return nil
 	}
 	var out []timeEntry
