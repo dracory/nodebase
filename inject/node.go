@@ -5,13 +5,16 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
-	"github.com/dracory/nodebase"
-	nodestore "github.com/dracory/nodestore"
+	"math"
+	"math/rand"
 	"os"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/dracory/nodebase"
+	nodestore "github.com/dracory/nodestore"
 )
 
 //go:embed editor.html
@@ -47,28 +50,61 @@ var schema = map[string]interface{}{
 	"type": "object",
 	"properties": map[string]interface{}{
 		"payloadType": map[string]interface{}{
-			"type":        "string",
-			"title":       "Payload Type",
-			"enum":        []string{"timestamp", "date", "json", "string", "num", "bool", "env"},
-			"description": "timestamp/date: current time in ms · json: parse the payload field · string: literal text · num: parsed number · bool: true/false · env: payload names an environment variable",
-			"default":     "timestamp",
+			"type":  "string",
+			"title": "Payload Type",
+			"enum":  []string{"timestamp", "date", "json", "string", "num", "bool", "env", "randomInteger", "randomDecimal"},
+			"options": []map[string]interface{}{
+				{"value": "timestamp", "title": "timestamp", "description": "Current time in milliseconds"},
+				{"value": "date", "title": "date", "description": "Current time in milliseconds, matching Node-RED's date choice"},
+				{"value": "json", "title": "json", "description": "Parse the payload field as JSON"},
+				{"value": "string", "title": "string", "description": "Use the payload field as literal text"},
+				{"value": "num", "title": "number", "description": "Parse the payload field as a number"},
+				{"value": "bool", "title": "boolean", "description": "Parse the payload field as true or false"},
+				{"value": "env", "title": "environment variable", "description": "Read the environment variable named by the payload field"},
+				{"value": "randomInteger", "title": "random integer", "description": "Generate a whole number between Minimum and Maximum, inclusive"},
+				{"value": "randomDecimal", "title": "random decimal", "description": "Generate a decimal number between Minimum and Maximum"},
+			},
+			"default": "timestamp",
+			"order":   10,
 		},
 		"payload": map[string]interface{}{
 			"type":        "string",
 			"format":      "textarea",
 			"title":       "Payload",
 			"description": "Data injected as the message — interpreted per Payload Type (unused for timestamp/date)",
+			"order":       20,
+			"hideIf":      map[string]interface{}{"payloadType": []string{"randomInteger", "randomDecimal"}},
+		},
+		"randomMin": map[string]interface{}{
+			"type":        "number",
+			"title":       "Minimum",
+			"description": "Lowest random value to generate",
+			"default":     0,
+			"step":        "any",
+			"order":       21,
+			"showIf":      map[string]interface{}{"payloadType": []string{"randomInteger", "randomDecimal"}},
+		},
+		"randomMax": map[string]interface{}{
+			"type":        "number",
+			"title":       "Maximum",
+			"description": "Highest random value to generate",
+			"default":     100,
+			"step":        "any",
+			"order":       22,
+			"showIf":      map[string]interface{}{"payloadType": []string{"randomInteger", "randomDecimal"}},
 		},
 		"topic": map[string]interface{}{
 			"type":        "string",
 			"title":       "Topic",
 			"description": "Optional topic stamped into the message metadata (Node-RED msg.topic)",
+			"order":       30,
 		},
-		"once": map[string]interface{}{
+		"once": map[string]any{
 			"type":        "boolean",
 			"title":       "Fire Once on Deploy",
 			"description": "Inject the payload immediately when the workflow is deployed",
 			"default":     false,
+			"order":       40,
 		},
 		"onceDelay": map[string]interface{}{
 			"type":        "number",
@@ -76,12 +112,14 @@ var schema = map[string]interface{}{
 			"description": "Seconds to wait before the initial inject (Node-RED's onceDelay, default 0.1)",
 			"default":     0.1,
 			"minimum":     0,
+			"order":       50,
 			"showIf":      map[string]string{"once": "true"},
 		},
 		"repeatType": map[string]interface{}{
 			"type":    "string",
 			"title":   "Repeat",
 			"default": "none",
+			"order":   60,
 			"options": []map[string]interface{}{
 				{"value": "none", "title": "None",
 					"description": "No automatic repeat — fire manually or once on deploy"},
@@ -96,6 +134,7 @@ var schema = map[string]interface{}{
 			"title":       "Interval",
 			"description": "Repeat period in Interval Units; 0 = no repeat",
 			"default":     0,
+			"order":       70,
 			"showIf":      map[string]string{"repeatType": "interval"},
 		},
 		"intervalUnits": map[string]interface{}{
@@ -104,12 +143,14 @@ var schema = map[string]interface{}{
 			"enum":        []string{"s", "min", "hr", "day"},
 			"default":     "s",
 			"description": "Time unit for the repeat interval",
+			"order":       80,
 			"showIf":      map[string]string{"repeatType": "interval"},
 		},
 		"times": map[string]interface{}{
 			"type":        "array",
 			"title":       "Times",
 			"description": "Times of day to fire (Node-RED's \"at a specific time\") — up to three entries",
+			"order":       90,
 			"items": map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{
@@ -135,6 +176,7 @@ var schema = map[string]interface{}{
 			"type":        "array",
 			"title":       "Properties",
 			"description": "Node-RED-style message properties to inject — each {p, v, vt}. \"payload\" sets msg.Payload, \"topic\" the topic, other names land in message metadata.",
+			"order":       100,
 			"items": map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{
@@ -162,10 +204,17 @@ type InjectConfig struct {
 	// PayloadType selects how Payload is interpreted: "timestamp"
 	// (current time in ms, Node-RED's default), "date" (same),
 	// "json" (parsed), "string"/"str" (literal text), "num" (parsed
-	// number), "bool" ("true"/"false"), or "env" (Payload names the
-	// environment variable to read). Empty defaults to timestamp when
-	// no payload is configured, json otherwise.
+	// number), "bool" ("true"/"false"), "env" (Payload names the
+	// environment variable to read), "randomInteger", or
+	// "randomDecimal". Empty defaults to timestamp when no payload is
+	// configured, json otherwise.
 	PayloadType string `json:"payloadType"`
+	// RandomMin and RandomMax bound randomInteger/randomDecimal
+	// payloads. Numeric strings are accepted like other loosely
+	// serialized numeric fields; missing or invalid values default to
+	// 0 and 100 respectively.
+	RandomMin interface{} `json:"randomMin"`
+	RandomMax interface{} `json:"randomMax"`
 	// Topic is stamped into Metadata["topic"] on every injected message
 	// (Node-RED msg.topic)
 	Topic string `json:"topic"`
@@ -319,6 +368,23 @@ func (n *InjectNode) buildPayload() nodestore.MessageInterface {
 		data = strings.TrimSpace(n.payloadTemplate) == "true"
 	case "env":
 		data = os.Getenv(n.payloadTemplate)
+	case "randomInteger":
+		lo, hi := n.randomRange()
+		integerLo := math.Ceil(lo)
+		integerHi := math.Floor(hi)
+		if integerHi < integerLo {
+			data = math.Round(lo)
+		} else {
+			width := integerHi - integerLo + 1
+			offset := math.Floor(rand.Float64() * width)
+			if offset >= width {
+				offset = width - 1
+			}
+			data = integerLo + offset
+		}
+	case "randomDecimal":
+		lo, hi := n.randomRange()
+		data = lo + rand.Float64()*(hi-lo)
 	case "jsonata":
 		// Node-RED evaluates the payload expression against the message
 		// being injected (the resolved props above are in scope); an
@@ -332,6 +398,29 @@ func (n *InjectNode) buildPayload() nodestore.MessageInterface {
 		}
 	}
 	return msg.SetPayload(data)
+}
+
+// randomRange resolves the configured random payload bounds. Missing
+// or invalid values fall back to the editor defaults (0 to 100), and
+// reversed endpoints are swapped so the generated value is always
+// between the two configured numbers.
+func (n *InjectNode) randomRange() (float64, float64) {
+	lo := float64(0)
+	if n.config.RandomMin != nil {
+		if v, ok := nodebase.ParseNumeric(n.config.RandomMin); ok && !math.IsInf(v, 0) {
+			lo = v
+		}
+	}
+	hi := float64(100)
+	if n.config.RandomMax != nil {
+		if v, ok := nodebase.ParseNumeric(n.config.RandomMax); ok && !math.IsInf(v, 0) {
+			hi = v
+		}
+	}
+	if hi < lo {
+		lo, hi = hi, lo
+	}
+	return lo, hi
 }
 
 // NewInjectNode creates a new inject node

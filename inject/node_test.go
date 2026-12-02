@@ -9,6 +9,7 @@ import (
 	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"sync"
 	"testing"
@@ -375,5 +376,153 @@ func TestInjectJSONataPayload(t *testing.T) {
 	// The resolved props are in scope for the expression.
 	if d := build(&InjectConfig{Topic: "t1", Payload: "topic & \"!\"", PayloadType: "jsonata"}).GetPayload(); d != "t1!" {
 		t.Fatalf("jsonata expression payload: got %v", d)
+	}
+}
+
+// TestInjectSchemaEditorPresentation guards the editor-facing schema
+// contract: explicit field order, rich payload type options, the
+// unabbreviated number label, and random range visibility/defaults.
+func TestInjectSchemaEditorPresentation(t *testing.T) {
+	props, ok := schema["properties"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("schema properties missing: %#v", schema["properties"])
+	}
+	orderOf := func(key string) int {
+		prop, ok := props[key].(map[string]interface{})
+		if !ok {
+			t.Fatalf("schema property %q missing", key)
+		}
+		order, ok := prop["order"].(int)
+		if !ok {
+			t.Fatalf("schema property %q missing numeric order: %#v", key, prop["order"])
+		}
+		return order
+	}
+	if orderOf("payloadType") >= orderOf("payload") {
+		t.Fatalf("payloadType must render before payload: %d >= %d", orderOf("payloadType"), orderOf("payload"))
+	}
+	if orderOf("repeatType") >= orderOf("interval") {
+		t.Fatalf("repeatType must render before interval: %d >= %d", orderOf("repeatType"), orderOf("interval"))
+	}
+
+	payloadType := props["payloadType"].(map[string]interface{})
+	options, ok := payloadType["options"].([]map[string]interface{})
+	if !ok || len(options) == 0 {
+		t.Fatalf("payloadType must expose rich options: %#v", payloadType["options"])
+	}
+	byValue := map[string]map[string]interface{}{}
+	for _, option := range options {
+		value, _ := option["value"].(string)
+		byValue[value] = option
+	}
+	if got := byValue["num"]["title"]; got != "number" {
+		t.Fatalf("num option should be labelled number, got %q", got)
+	}
+	for _, value := range []string{"randomInteger", "randomDecimal"} {
+		option := byValue[value]
+		if option == nil || option["title"] == "" || option["description"] == "" {
+			t.Fatalf("rich random option %q missing title/description: %#v", value, option)
+		}
+	}
+
+	payload := props["payload"].(map[string]interface{})
+	hideIf, ok := payload["hideIf"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("payload hideIf missing: %#v", payload["hideIf"])
+	}
+	hiddenTypes, ok := hideIf["payloadType"].([]string)
+	if !ok || len(hiddenTypes) != 2 {
+		t.Fatalf("payload should hide for both random types: %#v", hideIf["payloadType"])
+	}
+
+	randomMin := props["randomMin"].(map[string]interface{})
+	randomMax := props["randomMax"].(map[string]interface{})
+	if randomMin["default"] != 0 || randomMax["default"] != 100 {
+		t.Fatalf("random range defaults should be 0/100, got %#v/%#v", randomMin["default"], randomMax["default"])
+	}
+	if randomMin["step"] != "any" || randomMax["step"] != "any" {
+		t.Fatalf("random range inputs should allow decimal steps, got %#v/%#v", randomMin["step"], randomMax["step"])
+	}
+	for _, key := range []string{"randomMin", "randomMax"} {
+		prop := props[key].(map[string]interface{})
+		showIf, ok := prop["showIf"].(map[string]interface{})
+		if !ok {
+			t.Fatalf("%s showIf missing: %#v", key, prop["showIf"])
+		}
+		if types, ok := showIf["payloadType"].([]string); !ok || len(types) != 2 {
+			t.Fatalf("%s should show for both random types: %#v", key, showIf["payloadType"])
+		}
+	}
+}
+
+// TestInjectRandomConfigDecodesFromNodeData proves the editor's
+// randomMin/randomMax wire keys reach the runtime config.
+func TestInjectRandomConfigDecodesFromNodeData(t *testing.T) {
+	node := nodestore.NewNode("n", "inject").SetWorkflowID("wf").SetData(map[string]any{
+		"payloadType": "randomInteger",
+		"randomMin":   "2",
+		"randomMax":   "4",
+	})
+	cfg := new(InjectConfig)
+	if err := nodebase.DecodeConfig(node, cfg); err != nil {
+		t.Fatalf("decode config: %v", err)
+	}
+	n := NewInjectNode(node, cfg, nil)
+	if _, err := n.Execute(context.Background(), nodestore.NewMessage()); err != nil {
+		t.Fatalf("execute failed: %v", err)
+	}
+	for i := 0; i < 20; i++ {
+		v, ok := n.buildPayload().GetPayload().(float64)
+		if !ok || v < 2 || v > 4 || math.Floor(v) != v {
+			t.Fatalf("decoded random integer outside inclusive whole-number range 2..4: %#v", v)
+		}
+	}
+}
+
+// TestInjectRandomPayloadTypes proves bounded random integer/decimal
+// generation, including defaults and reversed endpoints.
+func TestInjectRandomPayloadTypes(t *testing.T) {
+	defaultRangeNode := NewInjectNode(nodestore.NewNode("n", "inject").SetWorkflowID("wf"), &InjectConfig{}, nil)
+	if lo, hi := defaultRangeNode.randomRange(); lo != 0 || hi != 100 {
+		t.Fatalf("missing random bounds should default to 0..100, got %v..%v", lo, hi)
+	}
+
+	build := func(cfg *InjectConfig) interface{} {
+		n := NewInjectNode(nodestore.NewNode("n", "inject").SetWorkflowID("wf"), cfg, nil)
+		if _, err := n.Execute(context.Background(), nodestore.NewMessage()); err != nil {
+			t.Fatalf("execute failed: %v", err)
+		}
+		return n.buildPayload().GetPayload()
+	}
+
+	for i := 0; i < 100; i++ {
+		v, ok := build(&InjectConfig{PayloadType: "randomInteger", RandomMin: 2, RandomMax: 4}).(float64)
+		if !ok || v < 2 || v > 4 || math.Floor(v) != v {
+			t.Fatalf("random integer outside inclusive whole-number range 2..4: %#v", v)
+		}
+	}
+	for i := 0; i < 100; i++ {
+		v, ok := build(&InjectConfig{PayloadType: "randomDecimal", RandomMin: "1.5", RandomMax: "2.5"}).(float64)
+		if !ok || v < 1.5 || v > 2.5 {
+			t.Fatalf("random decimal outside range 1.5..2.5: %#v", v)
+		}
+	}
+	for i := 0; i < 20; i++ {
+		v, ok := build(&InjectConfig{PayloadType: "randomInteger"}).(float64)
+		if !ok || v < 0 || v > 100 || math.Floor(v) != v {
+			t.Fatalf("default random integer outside 0..100: %#v", v)
+		}
+	}
+	for i := 0; i < 20; i++ {
+		v, ok := build(&InjectConfig{PayloadType: "randomDecimal", RandomMin: 10, RandomMax: 5}).(float64)
+		if !ok || v < 5 || v > 10 {
+			t.Fatalf("reversed random decimal bounds not normalized: %#v", v)
+		}
+	}
+	if v := build(&InjectConfig{PayloadType: "randomInteger", RandomMin: 4, RandomMax: 4}); v != float64(4) {
+		t.Fatalf("degenerate integer range should emit its only endpoint, got %#v", v)
+	}
+	if v := build(&InjectConfig{PayloadType: "randomDecimal", RandomMin: 4.5, RandomMax: 4.5}); v != float64(4.5) {
+		t.Fatalf("degenerate decimal range should emit its only endpoint, got %#v", v)
 	}
 }
