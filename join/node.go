@@ -589,7 +589,7 @@ func (n *JoinNode) reduceAndSend(msgs []nodestore.MessageInterface, count int) (
 // Node-RED evaluateNodeProperty: "num"/"json"/"bool" coerce the
 // serialized string, everything else stays a string.
 func (n *JoinNode) reduceInit() (interface{}, error) {
-	switch n.config.ReduceInitType {
+	switch nodebase.NormalizeValueType(n.config.ReduceInitType) {
 	case nodebase.ValueTypeNumber:
 		f, err := strconv.ParseFloat(n.config.ReduceInit, 64)
 		if err != nil {

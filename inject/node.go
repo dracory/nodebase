@@ -21,11 +21,10 @@ import (
 var editorHTML string
 
 // Inject-specific payload type extensions. Common value types such as
-// str/num/bool/json/env/date/jsonata use nodebase.ValueType... so all
+// string/number/boolean/json/environment/date/jsonata use nodebase.ValueType... so all
 // nodes share one spelling of the Node-RED typed-input vocabulary.
 const (
 	PayloadTypeTimestamp     = "timestamp"
-	PayloadTypeString        = "string"
 	PayloadTypeRandomInteger = "randomInteger"
 	PayloadTypeRandomDecimal = "randomDecimal"
 )
@@ -74,12 +73,12 @@ var schema = map[string]any{
 		"payloadType": map[string]any{
 			"type":  "string",
 			"title": "Payload Type",
-			"enum":  []string{PayloadTypeTimestamp, nodebase.ValueTypeDate, nodebase.ValueTypeJSON, PayloadTypeString, nodebase.ValueTypeNumber, nodebase.ValueTypeBoolean, nodebase.ValueTypeEnvironment, PayloadTypeRandomInteger, PayloadTypeRandomDecimal},
+			"enum":  []string{PayloadTypeTimestamp, nodebase.ValueTypeDate, nodebase.ValueTypeJSON, nodebase.ValueTypeString, nodebase.ValueTypeNumber, nodebase.ValueTypeBoolean, nodebase.ValueTypeEnvironment, PayloadTypeRandomInteger, PayloadTypeRandomDecimal},
 			"options": []map[string]any{
 				{"value": PayloadTypeTimestamp, "title": "timestamp", "description": "Current time in milliseconds"},
 				{"value": nodebase.ValueTypeDate, "title": "date", "description": "Current time in milliseconds, matching Node-RED's date choice"},
 				{"value": nodebase.ValueTypeJSON, "title": "json", "description": "Parse the payload field as JSON"},
-				{"value": PayloadTypeString, "title": "string", "description": "Use the payload field as literal text"},
+				{"value": nodebase.ValueTypeString, "title": "string", "description": "Use the payload field as literal text"},
 				{"value": nodebase.ValueTypeNumber, "title": "number", "description": "Parse the payload field as a number"},
 				{"value": nodebase.ValueTypeBoolean, "title": "boolean", "description": "Parse the payload field as true or false"},
 				{"value": nodebase.ValueTypeEnvironment, "title": "environment variable", "description": "Read the environment variable named by the payload field"},
@@ -380,7 +379,7 @@ func (n *InjectNode) buildPayload() nodestore.MessageInterface {
 	switch n.payloadType {
 	case PayloadTypeTimestamp, nodebase.ValueTypeDate:
 		data = float64(time.Now().UnixMilli())
-	case PayloadTypeString, nodebase.ValueTypeString:
+	case nodebase.ValueTypeString:
 		data = n.payloadTemplate
 	case nodebase.ValueTypeNumber:
 		if f, err := strconv.ParseFloat(strings.TrimSpace(n.payloadTemplate), 64); err == nil {
@@ -462,7 +461,7 @@ func NewInjectNode(node nodestore.NodeInterface, config *InjectConfig, host node
 // goroutines (once-shot and/or interval ticker).
 func (n *InjectNode) Execute(ctx context.Context, input nodestore.MessageInterface) (nodestore.MessageInterface, error) {
 	n.payloadTemplate = n.config.Payload
-	n.payloadType = n.config.PayloadType
+	n.payloadType = nodebase.NormalizeValueType(n.config.PayloadType)
 	n.propMetadata = nil
 	n.topic = n.config.Topic
 	// Node-RED props array takes precedence over the legacy
@@ -474,7 +473,7 @@ func (n *InjectNode) Execute(ctx context.Context, input nodestore.MessageInterfa
 		case "payload":
 			if p.HasV {
 				n.payloadTemplate = p.V
-				n.payloadType = p.VT
+				n.payloadType = nodebase.NormalizeValueType(p.VT)
 			}
 		case "topic":
 			if p.HasV {
@@ -582,7 +581,7 @@ func (n *InjectNode) fire() {
 // propValue coerces an InjectProp value by its vt code. Unknown or
 // unsupported types (jsonata, cred) pass through as the raw string.
 func propValue(vt, v string) any {
-	switch vt {
+	switch nodebase.NormalizeValueType(vt) {
 	case nodebase.ValueTypeNumber:
 		if f, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil {
 			return f

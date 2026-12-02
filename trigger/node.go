@@ -274,6 +274,8 @@ type TriggerNode struct {
 
 // NewTriggerNode creates a new trigger node
 func NewTriggerNode(node nodestore.NodeInterface, config *TriggerConfig, host nodebase.NodeHost) *TriggerNode {
+	config.Op1Type = nodebase.NormalizeValueType(config.Op1Type)
+	config.Op2Type = nodebase.NormalizeValueType(config.Op2Type)
 	return &TriggerNode{
 		BaseNode:   nodebase.NewBaseNode(node),
 		config:     config,
@@ -861,7 +863,7 @@ func (n *TriggerNode) state() *triggerState {
 // host's layered node env first, then the process environment — the
 // same seam env.get uses) on top of triggerValue.
 func (n *TriggerNode) opValue(kind, raw string, input nodestore.MessageInterface) interface{} {
-	if kind == nodebase.ValueTypeEnvironment {
+	if nodebase.NormalizeValueType(kind) == nodebase.ValueTypeEnvironment {
 		rc := &nodebase.RuleContext{Host: n.host, WorkflowID: n.workflowID, NodeID: n.GetID()}
 		if v, ok := rc.Env(raw); ok {
 			return v
@@ -877,7 +879,7 @@ func (n *TriggerNode) opValue(kind, raw string, input nodestore.MessageInterface
 // payload yields its data), date (current timestamp ms), bin (JSON
 // byte array or base64), str/empty (raw string).
 func triggerValue(kind, raw string, input nodestore.MessageInterface) interface{} {
-	switch kind {
+	switch nodebase.NormalizeValueType(kind) {
 	case nodebase.ValueTypeDate:
 		return float64(time.Now().UnixMilli())
 	case nodebase.ValueTypeBinary:

@@ -122,7 +122,7 @@ func TestInjectPayloadTypes(t *testing.T) {
 
 // TestInjectTopicAndUnits — NR-22: topic lands in Metadata, units scale.
 func TestInjectTopicAndUnits(t *testing.T) {
-	n := NewInjectNode(nodestore.NewNode("n", "inject").SetWorkflowID("wf"), &InjectConfig{Topic: "sensors", PayloadType: PayloadTypeString, Payload: "x"}, nil)
+	n := NewInjectNode(nodestore.NewNode("n", "inject").SetWorkflowID("wf"), &InjectConfig{Topic: "sensors", PayloadType: nodebase.ValueTypeString, Payload: "x"}, nil)
 	if _, err := n.Execute(context.Background(), nodestore.NewMessage()); err != nil {
 		t.Fatalf("execute failed: %v", err)
 	}
@@ -142,7 +142,7 @@ func TestInjectTopicAndUnits(t *testing.T) {
 // TestInjectOnceDelay — the initial fire is delayed by onceDelay
 // seconds (nothing before the delay, one message after).
 func TestInjectOnceDelay(t *testing.T) {
-	n, host := newHostedNode(&InjectConfig{Once: true, OnceDelay: 0.15, PayloadType: PayloadTypeString, Payload: "x"})
+	n, host := newHostedNode(&InjectConfig{Once: true, OnceDelay: 0.15, PayloadType: nodebase.ValueTypeString, Payload: "x"})
 	defer func() { _ = n.Stop() }()
 	if _, err := n.Execute(context.Background(), nodestore.NewMessage()); err != nil {
 		t.Fatalf("execute failed: %v", err)
@@ -156,7 +156,7 @@ func TestInjectOnceDelay(t *testing.T) {
 
 // TestInjectOnceImmediate — no onceDelay fires right away.
 func TestInjectOnceImmediate(t *testing.T) {
-	n, host := newHostedNode(&InjectConfig{Once: true, PayloadType: PayloadTypeString, Payload: "x"})
+	n, host := newHostedNode(&InjectConfig{Once: true, PayloadType: nodebase.ValueTypeString, Payload: "x"})
 	defer func() { _ = n.Stop() }()
 	if _, err := n.Execute(context.Background(), nodestore.NewMessage()); err != nil {
 		t.Fatalf("execute failed: %v", err)
@@ -167,7 +167,7 @@ func TestInjectOnceImmediate(t *testing.T) {
 // TestInjectRepeatField — Node-RED's repeat field (seconds, often a
 // string) drives the interval when Interval is unset.
 func TestInjectRepeatField(t *testing.T) {
-	n, host := newHostedNode(&InjectConfig{Repeat: "0.05", PayloadType: PayloadTypeString, Payload: "x"})
+	n, host := newHostedNode(&InjectConfig{Repeat: "0.05", PayloadType: nodebase.ValueTypeString, Payload: "x"})
 	defer func() { _ = n.Stop() }()
 	if got := n.repeatInterval(); got != 50*time.Millisecond {
 		t.Fatalf("expected 50ms repeat interval, got %v", got)
@@ -184,7 +184,7 @@ func TestInjectTimeOfDayFires(t *testing.T) {
 	at := time.Now().Add(2 * time.Second)
 	n, host := newHostedNode(&InjectConfig{
 		Times:       []InjectTime{{Time: hhmmss(at)}},
-		PayloadType: PayloadTypeString,
+		PayloadType: nodebase.ValueTypeString,
 		Payload:     "x",
 	})
 	defer func() { _ = n.Stop() }()
@@ -205,7 +205,7 @@ func TestInjectTimeOfDayWeekdaySkip(t *testing.T) {
 	otherDay := (int(at.Weekday()) + 1) % 7
 	n, host := newHostedNode(&InjectConfig{
 		Times:       []InjectTime{{Time: hhmmss(at), Days: []int{otherDay}}},
-		PayloadType: PayloadTypeString,
+		PayloadType: nodebase.ValueTypeString,
 		Payload:     "x",
 	})
 	defer func() { _ = n.Stop() }()

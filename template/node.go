@@ -47,20 +47,25 @@ func init() {
 }
 
 // schema is the JSON schema the editor serves for the template node.
-var schema = map[string]interface{}{
+var schema = map[string]any{
 	"type": "object",
-	"properties": map[string]interface{}{
-		"syntax": map[string]interface{}{
+	"properties": map[string]any{
+		"syntax": map[string]any{
 			"type":        "string",
 			"title":       "Syntax",
 			"enum":        []string{"mustache", "gotemplate", "plain"},
 			"default":     "mustache",
+			"fallbackKey": "format",
+			"fallbackValueMap": map[string]any{
+				"json": "gotemplate",
+				"text": "gotemplate",
+			},
 			"description": "mustache = Node-RED parity; gotemplate = Go text/template (extension-only); plain = no rendering",
 		},
-		"editorFormat": map[string]interface{}{
+		"editorFormat": map[string]any{
 			"type":  "string",
 			"title": "Highlighting",
-			"options": []map[string]interface{}{
+			"options": []map[string]any{
 				{"value": "handlebars", "title": "mustache"},
 				{"value": "html", "title": "HTML"},
 				{"value": "json", "title": "JSON"},
@@ -77,30 +82,35 @@ var schema = map[string]interface{}{
 			"fallbackKey": "format",
 			"description": "Editor syntax highlighting only — does not affect template rendering or output parsing",
 		},
-		"template": map[string]interface{}{
+		"template": map[string]any{
 			"type":          "string",
 			"format":        "code",
 			"codeModeField": "editorFormat",
 			"title":         "Template",
 			"description":   "Template rendered against the message (e.g. {\"echo\": \"{{payload.body.name}}\"})",
 		},
-		"field": map[string]interface{}{
+		"field": map[string]any{
 			"type":        "string",
 			"title":       "Property",
 			"default":     "payload",
 			"description": "Message property (dotted path) or context key the result is written to",
 		},
-		"fieldType": map[string]interface{}{
+		"fieldType": map[string]any{
 			"type":    "string",
 			"title":   "Set",
 			"enum":    []string{"msg", "flow", "global"},
 			"default": "msg",
 		},
-		"output": map[string]interface{}{
-			"type":    "string",
-			"title":   "Output Format",
-			"enum":    []string{"str", "json", "yaml"},
-			"default": "str",
+		"output": map[string]any{
+			"type":        "string",
+			"title":       "Output Format",
+			"enum":        []string{"str", "json", "yaml"},
+			"default":     "str",
+			"fallbackKey": "format",
+			"fallbackValueMap": map[string]any{
+				"json": "json",
+				"text": "str",
+			},
 		},
 	},
 }
@@ -235,16 +245,16 @@ func (n *TemplateNode) outputFormat() string {
 
 // parseOutput converts the rendered string per the output format —
 // Node-RED's JSON.parse / yaml.load on the rendered value.
-func (n *TemplateNode) parseOutput(value string) (interface{}, error) {
+func (n *TemplateNode) parseOutput(value string) (any, error) {
 	switch n.outputFormat() {
 	case "json":
-		var data interface{}
+		var data any
 		if err := json.Unmarshal([]byte(value), &data); err != nil {
 			return nil, fmt.Errorf("template output is not valid JSON: %w", err)
 		}
 		return data, nil
 	case "yaml":
-		var data interface{}
+		var data any
 		if err := yaml.Unmarshal([]byte(value), &data); err != nil {
 			return nil, fmt.Errorf("template output is not valid YAML: %w", err)
 		}
@@ -256,7 +266,7 @@ func (n *TemplateNode) parseOutput(value string) (interface{}, error) {
 // writeTarget stores the rendered value at the configured field:
 // msg scope writes to payload or a dotted metadata path; flow/global
 // write into the host context store.
-func (n *TemplateNode) writeTarget(input nodestore.MessageInterface, value interface{}) {
+func (n *TemplateNode) writeTarget(input nodestore.MessageInterface, value any) {
 	field := n.config.Field
 	if field == "" {
 		field = "payload"
@@ -283,7 +293,7 @@ func (n *TemplateNode) writeTarget(input nodestore.MessageInterface, value inter
 			return
 		}
 		if input.GetMetadata() == nil {
-			input.SetMetadata(map[string]interface{}{})
+			input.SetMetadata(map[string]any{})
 		}
 		nodebase.SetPath(input.GetMetadata(), field, value)
 	}
@@ -336,7 +346,7 @@ func RenderMustache(tpl string, input nodestore.MessageInterface, host nodebase.
 
 	// The mustache context is the whole message: payload plus every
 	// metadata property at top level (msg.topic, msg.template, …).
-	msgCtx := map[string]interface{}{}
+	msgCtx := map[string]any{}
 	for k, v := range input.GetMetadata() {
 		msgCtx[k] = v
 	}
@@ -345,10 +355,10 @@ func RenderMustache(tpl string, input nodestore.MessageInterface, host nodebase.
 	// Node-RED escapes strings from the message context when the
 	// output mode is JSON so rendered output stays valid JSON.
 	if jsonEscape {
-		msgCtx = escapeStringsDeep(msgCtx).(map[string]interface{})
+		msgCtx = escapeStringsDeep(msgCtx).(map[string]any)
 	}
 
-	ctx := map[string]interface{}{}
+	ctx := map[string]any{}
 	for k, v := range msgCtx {
 		ctx[k] = v
 	}
@@ -370,7 +380,7 @@ func RenderMustache(tpl string, input nodestore.MessageInterface, host nodebase.
 // tokens stay unresolved (rendering empty, matching a missing key).
 // Message properties win: when the message already carries a
 // flow/global/env key of a different shape it is left alone.
-func resolveContextTags(tmpl *mustache.Template, ctx map[string]interface{}, host nodebase.NodeHost, workflowID, nodeID string) {
+func resolveContextTags(tmpl *mustache.Template, ctx map[string]any, host nodebase.NodeHost, workflowID, nodeID string) {
 	for _, name := range tagNames(tmpl.Tags()) {
 		if m := envTagRe.FindStringSubmatch(name); m != nil {
 			if v, ok := lookupEnv(host, workflowID, nodeID, m[1]); ok {
@@ -408,13 +418,13 @@ func tagNames(tags []mustache.Tag) []string {
 
 // setNested writes value at ctx[scope][dotted key], creating the scope
 // map unless the message already claims that key in another shape.
-func setNested(ctx map[string]interface{}, scope, key string, value interface{}) {
-	cur, ok := ctx[scope].(map[string]interface{})
+func setNested(ctx map[string]any, scope, key string, value any) {
+	cur, ok := ctx[scope].(map[string]any)
 	if !ok {
 		if _, exists := ctx[scope]; exists {
 			return // message property shadows the context scope
 		}
-		cur = map[string]interface{}{}
+		cur = map[string]any{}
 		ctx[scope] = cur
 	}
 	nodebase.SetPath(cur, key, value)
@@ -423,7 +433,7 @@ func setNested(ctx map[string]interface{}, scope, key string, value interface{})
 // lookupEnv resolves an environment variable the way the function
 // node's env.get does: host NodeEnv first, then the OS environment
 // when the host opts in via OSEnvAllowed.
-func lookupEnv(host nodebase.NodeHost, workflowID, nodeID, name string) (interface{}, bool) {
+func lookupEnv(host nodebase.NodeHost, workflowID, nodeID, name string) (any, bool) {
 	if host == nil {
 		return nil, false
 	}
@@ -442,7 +452,7 @@ func lookupEnv(host nodebase.NodeHost, workflowID, nodeID, name string) (interfa
 
 // lookupContext reads a key from the host context store; nil host or
 // store error resolves to absent.
-func lookupContext(host nodebase.NodeHost, scope, scopeID, key string) (interface{}, bool) {
+func lookupContext(host nodebase.NodeHost, scope, scopeID, key string) (any, bool) {
 	if host == nil {
 		return nil, false
 	}
@@ -461,18 +471,18 @@ func lookupContext(host nodebase.NodeHost, scope, scopeID, key string) (interfac
 // string in the message context: backslash, newline, tab, carriage
 // return, form feed and backspace are escaped so mustache output can
 // sit inside a JSON string literal.
-func escapeStringsDeep(v interface{}) interface{} {
+func escapeStringsDeep(v any) any {
 	switch t := v.(type) {
 	case string:
 		return escapeJSONString(t)
-	case map[string]interface{}:
-		out := make(map[string]interface{}, len(t))
+	case map[string]any:
+		out := make(map[string]any, len(t))
 		for k, e := range t {
 			out[k] = escapeStringsDeep(e)
 		}
 		return out
-	case []interface{}:
-		out := make([]interface{}, len(t))
+	case []any:
+		out := make([]any, len(t))
 		for i, e := range t {
 			out[i] = escapeStringsDeep(e)
 		}

@@ -95,6 +95,7 @@ func translateNRRules(n nodestore.NodeInterface, c *ChangeConfig) error {
 		}
 		t, _ := m["t"].(string)
 		pt, _ := m["pt"].(string)
+		pt = nodebase.NormalizeValueType(pt)
 		p, _ := m["p"].(string)
 		// pt selects the target scope: "msg" (default) writes into the
 		// message, "flow"/"global" write the context store.
@@ -108,6 +109,7 @@ func translateNRRules(n nodestore.NodeInterface, c *ChangeConfig) error {
 		switch t {
 		case "set":
 			tot, _ := m["tot"].(string)
+			tot = nodebase.NormalizeValueType(tot)
 			to, _ := m["to"].(string)
 			switch tot {
 			case nodebase.ValueTypeMessage:
@@ -132,6 +134,7 @@ func translateNRRules(n nodestore.NodeInterface, c *ChangeConfig) error {
 			}
 			to, _ := m["to"].(string)
 			tot, _ := m["tot"].(string)
+			tot = nodebase.NormalizeValueType(tot)
 			if tot != "" && tot != nodebase.ValueTypeMessage {
 				return fmt.Errorf("change: rule %d move target uses type %q — not supported", i, tot)
 			}
@@ -143,6 +146,7 @@ func translateNRRules(n nodestore.NodeInterface, c *ChangeConfig) error {
 			from, _ := m["from"].(string)
 			to, _ := m["to"].(string)
 			fromt, _ := m["fromt"].(string)
+			fromt = nodebase.NormalizeValueType(fromt)
 			pattern, err := nrPattern(from, fromt)
 			if err != nil {
 				return fmt.Errorf("change: rule %d %w", i, err)
@@ -164,7 +168,7 @@ func translateNRRules(n nodestore.NodeInterface, c *ChangeConfig) error {
 // of "str" means a literal string rather than a regex; "re"/"" are
 // regular expressions. Anything else is rejected.
 func nrPattern(from, fromt string) (string, error) {
-	switch fromt {
+	switch nodebase.NormalizeValueType(fromt) {
 	case "", nodebase.ValueTypeRegex:
 	case nodebase.ValueTypeString:
 		return regexp.QuoteMeta(from), nil
@@ -326,6 +330,10 @@ type ChangeNode struct {
 // it, rules touching flow/global context or env vars resolve to
 // absent values.
 func NewChangeNode(node nodestore.NodeInterface, config *ChangeConfig, host ...nodebase.NodeHost) *ChangeNode {
+	for i := range config.Rules {
+		config.Rules[i].FieldType = nodebase.NormalizeValueType(config.Rules[i].FieldType)
+		config.Rules[i].ValueType = nodebase.NormalizeValueType(config.Rules[i].ValueType)
+	}
 	c := &ChangeNode{
 		BaseNode:   nodebase.NewBaseNode(node),
 		config:     config,

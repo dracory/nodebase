@@ -69,6 +69,7 @@ func translateNRRules(n nodestore.NodeInterface, c *SwitchConfig) error {
 	// type selector once on the node ("msg"/"flow"/"global"/"jsonata").
 	nodeProp, _ := n.GetData()["property"].(string)
 	propType, _ := n.GetData()["propertyType"].(string)
+	propType = nodebase.NormalizeValueType(propType)
 	translated := make([]nodebase.SwitchRule, 0, len(raw))
 	for i, r := range raw {
 		m, ok := r.(map[string]interface{})
@@ -93,7 +94,7 @@ func translateNRRules(n nodestore.NodeInterface, c *SwitchConfig) error {
 		if t == "true" || t == "false" {
 			propType := propType
 			if pt, _ := m["pt"].(string); pt != "" {
-				propType = pt
+				propType = nodebase.NormalizeValueType(pt)
 			}
 			switch {
 			case propType == nodebase.ValueTypeFlow || propType == nodebase.ValueTypeGlobal:
@@ -127,6 +128,7 @@ func translateNRRules(n nodestore.NodeInterface, c *SwitchConfig) error {
 		// rule does not carry its own — upstream serializes context
 		// reads as node-level propertyType:"flow"/"global".
 		pt, _ := m["pt"].(string)
+		pt = nodebase.NormalizeValueType(pt)
 		if pt == "" {
 			pt = propType
 		}
@@ -149,6 +151,7 @@ func translateNRRules(n nodestore.NodeInterface, c *SwitchConfig) error {
 		}
 		v, _ := m["v"].(string)
 		vt, _ := m["vt"].(string)
+		vt = nodebase.NormalizeValueType(vt)
 		if op == "istype" {
 			// istype serializes the expected type name into both v
 			// and vt ("string", "number", …) — vt is not a typedInput
@@ -164,6 +167,7 @@ func translateNRRules(n nodestore.NodeInterface, c *SwitchConfig) error {
 		// Range ops carry a second typed value (upstream v2/vt2).
 		v2, _ := m["v2"].(string)
 		vt2, _ := m["vt2"].(string)
+		vt2 = nodebase.NormalizeValueType(vt2)
 		switch vt2 {
 		case "", nodebase.ValueTypeString, nodebase.ValueTypeNumber, nodebase.ValueTypeBoolean, nodebase.ValueTypeJSON, nodebase.ValueTypeMessage, nodebase.ValueTypeEnvironment, nodebase.ValueTypeFlow, nodebase.ValueTypeGlobal, nodebase.ValueTypeJSONata:
 		default:
@@ -305,6 +309,11 @@ type SwitchNode struct {
 // NewSwitchNode creates a new switch node. host is optional — without
 // it, rules reading flow/global context or env vars simply miss.
 func NewSwitchNode(node nodestore.NodeInterface, config *SwitchConfig, host ...nodebase.NodeHost) *SwitchNode {
+	for i := range config.Rules {
+		config.Rules[i].PropertyType = nodebase.NormalizeValueType(config.Rules[i].PropertyType)
+		config.Rules[i].ValueType = nodebase.NormalizeValueType(config.Rules[i].ValueType)
+		config.Rules[i].Value2Type = nodebase.NormalizeValueType(config.Rules[i].Value2Type)
+	}
 	s := &SwitchNode{
 		BaseNode:   nodebase.NewBaseNode(node),
 		config:     config,

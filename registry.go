@@ -31,9 +31,10 @@ type NodeFactory func(node nodestore.NodeInterface, host NodeHost) (NodeExecutor
 // NodeDescriptor is the editor-facing metadata a registration carries:
 // what the palette shows for the type. Schema is the JSON schema
 // served to editors — including the editor extensions
-// "format":"credential", numeric "order", and "showIf"/"hideIf"
-// visibility clauses whose expected values may be scalars or arrays.
-// Set groups registrations
+// "format":"credential", numeric "order", "showIf"/"hideIf"
+// visibility clauses whose expected values may be scalars or arrays,
+// and "fallbackKey"/"fallbackValueMap" legacy-value adoption. Set
+// groups registrations
 // Node-RED nodeSet-style ("core" for built-ins, the pack name for
 // third-party) so the palette can group and a future enable/disable
 // can operate per set. EditorHTML optionally carries the node's

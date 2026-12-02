@@ -115,7 +115,7 @@ func TestTranslateNRRulesBtwn(t *testing.T) {
 		t.Fatalf("expected 1 translated rule, got %d", len(c.Rules))
 	}
 	r := c.Rules[0]
-	if r.Op != "btwn" || r.Value != "1" || r.ValueType != "num" || r.Value2 != "9" || r.Value2Type != "num" {
+	if r.Op != "btwn" || r.Value != "1" || r.ValueType != nodebase.ValueTypeNumber || r.Value2 != "9" || r.Value2Type != nodebase.ValueTypeNumber {
 		t.Fatalf("translated btwn rule wrong: %+v", r)
 	}
 }

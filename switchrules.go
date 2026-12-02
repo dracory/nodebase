@@ -314,7 +314,7 @@ func (r SwitchRule) expectedValue2(payload nodestore.MessageInterface, rc *RuleC
 // env/flow/global lookups go through rc, num/bool/json coerce the
 // string, msg reads a message property, anything else stays a string.
 func resolveRuleValue(value, valueType string, payload nodestore.MessageInterface, rc *RuleContext) interface{} {
-	switch valueType {
+	switch NormalizeValueType(valueType) {
 	case ValueTypeEnvironment:
 		v, _ := rc.Env(value)
 		return v

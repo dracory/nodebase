@@ -17,11 +17,11 @@ func newNode(cfg *TemplateConfig) *TemplateNode {
 
 func TestTemplateJSON(t *testing.T) {
 	n := newNode(&TemplateConfig{Syntax: "gotemplate", Template: `{"echo": "{{.name}}"}`, Format: "json"})
-	msg := nodestore.NewMessage().SetPayload(map[string]interface{}{"name": "bob"})
+	msg := nodestore.NewMessage().SetPayload(map[string]any{"name": "bob"})
 	if _, err := n.Execute(context.Background(), msg); err != nil {
 		t.Fatalf("execute failed: %v", err)
 	}
-	m, ok := msg.GetPayload().(map[string]interface{})
+	m, ok := msg.GetPayload().(map[string]any)
 	if !ok || m["echo"] != "bob" {
 		t.Fatalf("rendered payload wrong: %v", msg.GetPayload())
 	}
@@ -29,7 +29,7 @@ func TestTemplateJSON(t *testing.T) {
 
 func TestTemplateText(t *testing.T) {
 	n := newNode(&TemplateConfig{Syntax: "gotemplate", Template: `hi {{.name}}`, Format: "text"})
-	msg := nodestore.NewMessage().SetPayload(map[string]interface{}{"name": "bob"})
+	msg := nodestore.NewMessage().SetPayload(map[string]any{"name": "bob"})
 	if _, err := n.Execute(context.Background(), msg); err != nil {
 		t.Fatalf("execute failed: %v", err)
 	}
@@ -53,17 +53,17 @@ func TestTemplateMustache(t *testing.T) {
 func TestTemplateErrors(t *testing.T) {
 	// parse error
 	n := newNode(&TemplateConfig{Syntax: "gotemplate", Template: `{{.oops`})
-	if _, err := n.Execute(context.Background(), nodestore.NewMessage().SetPayload(map[string]interface{}{})); err == nil {
+	if _, err := n.Execute(context.Background(), nodestore.NewMessage().SetPayload(map[string]any{})); err == nil {
 		t.Fatal("expected template parse error")
 	}
 	// render error: missing key on map with missingkey=error? default is <no value> — use a function call on nil
 	n2 := newNode(&TemplateConfig{Syntax: "gotemplate", Template: `{{call .name}}`})
-	if _, err := n2.Execute(context.Background(), nodestore.NewMessage().SetPayload(map[string]interface{}{"name": "x"})); err == nil {
+	if _, err := n2.Execute(context.Background(), nodestore.NewMessage().SetPayload(map[string]any{"name": "x"})); err == nil {
 		t.Fatal("expected template execute error")
 	}
 	// json output invalid
 	n3 := newNode(&TemplateConfig{Syntax: "gotemplate", Template: `not json`, Format: "json"})
-	if _, err := n3.Execute(context.Background(), nodestore.NewMessage().SetPayload(map[string]interface{}{})); err == nil {
+	if _, err := n3.Execute(context.Background(), nodestore.NewMessage().SetPayload(map[string]any{})); err == nil {
 		t.Fatal("expected invalid-JSON error")
 	}
 	// mustache parse error (unclosed tag)
@@ -74,8 +74,8 @@ func TestTemplateErrors(t *testing.T) {
 }
 
 func TestTemplateSchemaCodeEditor(t *testing.T) {
-	props := schema["properties"].(map[string]interface{})
-	templateProp := props["template"].(map[string]interface{})
+	props := schema["properties"].(map[string]any)
+	templateProp := props["template"].(map[string]any)
 	if templateProp["format"] != "code" {
 		t.Fatalf("template property should use the code editor, got %#v", templateProp["format"])
 	}
@@ -89,14 +89,26 @@ func TestTemplateSchemaCodeEditor(t *testing.T) {
 		}
 	}
 
-	editorFormat := props["editorFormat"].(map[string]interface{})
+	editorFormat := props["editorFormat"].(map[string]any)
 	if editorFormat["default"] != "handlebars" {
 		t.Fatalf("highlighting default should be handlebars/mustache, got %#v", editorFormat["default"])
 	}
 	if editorFormat["fallbackKey"] != "format" {
 		t.Fatalf("highlighting should adopt the Node-RED format interop value, got %#v", editorFormat["fallbackKey"])
 	}
-	options, ok := editorFormat["options"].([]map[string]interface{})
+
+	syntaxProp := props["syntax"].(map[string]any)
+	syntaxMap, _ := syntaxProp["fallbackValueMap"].(map[string]any)
+	if syntaxProp["fallbackKey"] != "format" || syntaxMap["json"] != "gotemplate" || syntaxMap["text"] != "gotemplate" {
+		t.Fatalf("legacy format values should migrate syntax explicitly, got key %#v map %#v", syntaxProp["fallbackKey"], syntaxMap)
+	}
+	outputProp := props["output"].(map[string]any)
+	outputMap, _ := outputProp["fallbackValueMap"].(map[string]any)
+	if outputProp["fallbackKey"] != "format" || outputMap["json"] != "json" || outputMap["text"] != "str" {
+		t.Fatalf("legacy format values should migrate output explicitly, got key %#v map %#v", outputProp["fallbackKey"], outputMap)
+	}
+
+	options, ok := editorFormat["options"].([]map[string]any)
 	if !ok {
 		t.Fatalf("highlighting options missing or wrong shape: %#v", editorFormat["options"])
 	}
@@ -121,7 +133,7 @@ func TestTemplateFormatBoundary(t *testing.T) {
 	// with Go text/template bodies and no syntax key. That runtime meaning
 	// must survive the editor-highlighting feature.
 	legacy := newNode(&TemplateConfig{Template: `hi {{.name}}`, Format: "text"})
-	legacyMsg := nodestore.NewMessage().SetPayload(map[string]interface{}{"name": "bob"})
+	legacyMsg := nodestore.NewMessage().SetPayload(map[string]any{"name": "bob"})
 	if _, err := legacy.Execute(context.Background(), legacyMsg); err != nil {
 		t.Fatalf("legacy execute failed: %v", err)
 	}
@@ -148,7 +160,7 @@ func TestTemplateEditorFormatDoesNotChangeExecution(t *testing.T) {
 		t.Fatal("template type not registered")
 	}
 	for _, editorFormat := range []string{"handlebars", "html", "json", "javascript", "css", "markdown", "php", "python", "sql", "yaml", "text"} {
-		executor, err := reg.Factory(nodestore.NewNode("t-"+editorFormat, "template").SetData(map[string]interface{}{
+		executor, err := reg.Factory(nodestore.NewNode("t-"+editorFormat, "template").SetData(map[string]any{
 			"template":     "first {{payload}}\nsecond line",
 			"syntax":       "mustache",
 			"editorFormat": editorFormat,
