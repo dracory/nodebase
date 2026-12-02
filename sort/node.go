@@ -313,7 +313,7 @@ func (n *SortNode) sortValues(arr []interface{}) {
 // the identity for msgKeyType "elem"/empty, or the msgKey expression
 // evaluated with the element as context.
 func (n *SortNode) msgElemKey() func(interface{}) interface{} {
-	if n.config.MsgKeyType != "jsonata" || n.config.MsgKey == "" {
+	if n.config.MsgKeyType != nodebase.ValueTypeJSONata || n.config.MsgKey == "" {
 		return func(v interface{}) interface{} { return v }
 	}
 	expr := n.config.MsgKey
@@ -342,7 +342,7 @@ func (n *SortNode) sortMessages(msgs []nodestore.MessageInterface) {
 // (msg.payload.price style paths); "msg"/empty reads seqKey as a
 // message property path (default "payload").
 func (n *SortNode) seqValue(msg nodestore.MessageInterface) interface{} {
-	if n.config.SeqKeyType == "jsonata" {
+	if n.config.SeqKeyType == nodebase.ValueTypeJSONata {
 		v, err := nodebase.EvalSeqExpr(n.config.SeqKey, nodebase.MessageMap(msg), nil)
 		if err != nil {
 			return nil

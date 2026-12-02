@@ -17,6 +17,19 @@ import (
 //go:embed editor.html
 var editorHTML string
 
+// switchValueTypes is the switch-node subset of the shared Node-RED
+// typed-input vocabulary exposed for comparison values in the schema.
+var switchValueTypes = []string{
+	nodebase.ValueTypeString,
+	nodebase.ValueTypeNumber,
+	nodebase.ValueTypeBoolean,
+	nodebase.ValueTypeJSON,
+	nodebase.ValueTypeMessage,
+	nodebase.ValueTypeEnvironment,
+	nodebase.ValueTypeFlow,
+	nodebase.ValueTypeGlobal,
+}
+
 func factory(n nodestore.NodeInterface, e nodebase.NodeHost) (nodebase.NodeExecutor, error) {
 	c := new(SwitchConfig)
 	if err := nodebase.DecodeConfig(n, c); err != nil {
@@ -83,15 +96,15 @@ func translateNRRules(n nodestore.NodeInterface, c *SwitchConfig) error {
 				propType = pt
 			}
 			switch {
-			case propType == "flow" || propType == "global":
-				translated = append(translated, nodebase.SwitchRule{Property: p, PropertyType: propType, Op: "eq", Value: t, ValueType: "bool"})
-			case propType == "jsonata":
+			case propType == nodebase.ValueTypeFlow || propType == nodebase.ValueTypeGlobal:
+				translated = append(translated, nodebase.SwitchRule{Property: p, PropertyType: propType, Op: "eq", Value: t, ValueType: nodebase.ValueTypeBoolean})
+			case propType == nodebase.ValueTypeJSONata:
 				if err := nodebase.CompileJSONata(p); err != nil {
 					return fmt.Errorf("switch: rule %d jsonata property %q does not compile: %w", i, p, err)
 				}
-				translated = append(translated, nodebase.SwitchRule{Property: p, PropertyType: "jsonata", Op: "eq", Value: t, ValueType: "bool"})
+				translated = append(translated, nodebase.SwitchRule{Property: p, PropertyType: nodebase.ValueTypeJSONata, Op: "eq", Value: t, ValueType: nodebase.ValueTypeBoolean})
 			default:
-				translated = append(translated, nodebase.SwitchRule{Property: nrSwitchPath(p), Op: "eq", Value: t, ValueType: "bool"})
+				translated = append(translated, nodebase.SwitchRule{Property: nrSwitchPath(p), Op: "eq", Value: t, ValueType: nodebase.ValueTypeBoolean})
 			}
 			continue
 		}
@@ -103,7 +116,7 @@ func translateNRRules(n nodestore.NodeInterface, c *SwitchConfig) error {
 			if err := nodebase.CompileJSONata(v); err != nil {
 				return fmt.Errorf("switch: rule %d jsonata expression %q does not compile: %w", i, v, err)
 			}
-			translated = append(translated, nodebase.SwitchRule{Op: "jsonata_exp", Value: v, ValueType: "jsonata"})
+			translated = append(translated, nodebase.SwitchRule{Op: "jsonata_exp", Value: v, ValueType: nodebase.ValueTypeJSONata})
 			continue
 		}
 		op, supported := nrRuleOps[t]
@@ -118,19 +131,19 @@ func translateNRRules(n nodestore.NodeInterface, c *SwitchConfig) error {
 			pt = propType
 		}
 		if pt == "" {
-			pt = "msg"
+			pt = nodebase.ValueTypeMessage
 		}
 		var propType2 string
 		switch pt {
-		case "msg":
+		case nodebase.ValueTypeMessage:
 			p = nrSwitchPath(p)
-		case "flow", "global":
+		case nodebase.ValueTypeFlow, nodebase.ValueTypeGlobal:
 			propType2 = pt // Property stays the raw context key
-		case "jsonata":
+		case nodebase.ValueTypeJSONata:
 			if err := nodebase.CompileJSONata(p); err != nil {
 				return fmt.Errorf("switch: rule %d jsonata property %q does not compile: %w", i, p, err)
 			}
-			propType2 = "jsonata" // Property stays the raw expression
+			propType2 = nodebase.ValueTypeJSONata // Property stays the raw expression
 		default:
 			return fmt.Errorf("switch: rule %d reads %s context — not supported", i, pt)
 		}
@@ -144,7 +157,7 @@ func translateNRRules(n nodestore.NodeInterface, c *SwitchConfig) error {
 			vt = ""
 		}
 		switch vt {
-		case "", "str", "num", "bool", "json", "msg", "env", "flow", "global", "jsonata":
+		case "", nodebase.ValueTypeString, nodebase.ValueTypeNumber, nodebase.ValueTypeBoolean, nodebase.ValueTypeJSON, nodebase.ValueTypeMessage, nodebase.ValueTypeEnvironment, nodebase.ValueTypeFlow, nodebase.ValueTypeGlobal, nodebase.ValueTypeJSONata:
 		default:
 			return fmt.Errorf("switch: rule %d uses Node-RED value type %q — not supported", i, vt)
 		}
@@ -152,7 +165,7 @@ func translateNRRules(n nodestore.NodeInterface, c *SwitchConfig) error {
 		v2, _ := m["v2"].(string)
 		vt2, _ := m["vt2"].(string)
 		switch vt2 {
-		case "", "str", "num", "bool", "json", "msg", "env", "flow", "global", "jsonata":
+		case "", nodebase.ValueTypeString, nodebase.ValueTypeNumber, nodebase.ValueTypeBoolean, nodebase.ValueTypeJSON, nodebase.ValueTypeMessage, nodebase.ValueTypeEnvironment, nodebase.ValueTypeFlow, nodebase.ValueTypeGlobal, nodebase.ValueTypeJSONata:
 		default:
 			return fmt.Errorf("switch: rule %d uses Node-RED value2 type %q — not supported", i, vt2)
 		}
@@ -225,7 +238,7 @@ var schema = map[string]interface{}{
 						"title":           "Value",
 						"format":          "typedinput",
 						"typeField":       "valueType",
-						"typedInputTypes": []string{"str", "num", "bool", "json", "msg", "env", "flow", "global"},
+						"typedInputTypes": switchValueTypes,
 						// Value-less ops take no comparison value.
 						"hideWhen": map[string]interface{}{
 							"key": "op",
@@ -237,7 +250,7 @@ var schema = map[string]interface{}{
 						"title":           "And",
 						"format":          "typedinput",
 						"typeField":       "value2Type",
-						"typedInputTypes": []string{"str", "num", "bool", "json", "msg", "env", "flow", "global"},
+						"typedInputTypes": switchValueTypes,
 						// Second range bound — only the range ops use it.
 						"showWhen": map[string]interface{}{
 							"key": "op",
@@ -441,7 +454,7 @@ func (n *SwitchNode) Validate() error {
 		if !switchOperators[rule.Op] {
 			return fmt.Errorf("switch: rule %d has unknown op %q", i, rule.Op)
 		}
-		if rule.PropertyType == "jsonata" {
+		if rule.PropertyType == nodebase.ValueTypeJSONata {
 			if err := nodebase.CompileJSONata(rule.Property); err != nil {
 				return fmt.Errorf("switch: rule %d jsonata property %q does not compile: %w", i, rule.Property, err)
 			}

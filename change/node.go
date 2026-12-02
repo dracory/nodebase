@@ -16,6 +16,26 @@ import (
 //go:embed editor.html
 var editorHTML string
 
+// changeFieldTypes and changeValueTypes are the change-node subsets
+// of the shared Node-RED typed-input vocabulary exposed by the schema.
+var changeFieldTypes = []string{
+	nodebase.ValueTypeMessage,
+	nodebase.ValueTypeFlow,
+	nodebase.ValueTypeGlobal,
+}
+
+var changeValueTypes = []string{
+	nodebase.ValueTypeString,
+	nodebase.ValueTypeNumber,
+	nodebase.ValueTypeBoolean,
+	nodebase.ValueTypeJSON,
+	nodebase.ValueTypeMessage,
+	nodebase.ValueTypeEnvironment,
+	nodebase.ValueTypeFlow,
+	nodebase.ValueTypeGlobal,
+	nodebase.ValueTypeJSONata,
+}
+
 func factory(n nodestore.NodeInterface, e nodebase.NodeHost) (nodebase.NodeExecutor, error) {
 	c := new(ChangeConfig)
 	if err := nodebase.DecodeConfig(n, c); err != nil {
@@ -27,8 +47,8 @@ func factory(n nodestore.NodeInterface, e nodebase.NodeHost) (nodebase.NodeExecu
 	// Fail loud at deploy when a rule needs context the host cannot
 	// provide — a silently skipped write would diverge downstream.
 	for _, r := range c.Rules {
-		needsContext := r.FieldType == "flow" || r.FieldType == "global" ||
-			r.ValueType == "flow" || r.ValueType == "global"
+		needsContext := r.FieldType == nodebase.ValueTypeFlow || r.FieldType == nodebase.ValueTypeGlobal ||
+			r.ValueType == nodebase.ValueTypeFlow || r.ValueType == nodebase.ValueTypeGlobal
 		if needsContext && (e == nil || e.ResolvedContextStore() == nil) {
 			return nil, fmt.Errorf("change: rule uses %s context but the host provides no context store", ptContext(r))
 		}
@@ -79,9 +99,9 @@ func translateNRRules(n nodestore.NodeInterface, c *ChangeConfig) error {
 		// pt selects the target scope: "msg" (default) writes into the
 		// message, "flow"/"global" write the context store.
 		fieldType := ""
-		if pt == "flow" || pt == "global" {
+		if pt == nodebase.ValueTypeFlow || pt == nodebase.ValueTypeGlobal {
 			fieldType = pt
-		} else if pt != "" && pt != "msg" {
+		} else if pt != "" && pt != nodebase.ValueTypeMessage {
 			return fmt.Errorf("change: rule %d targets %q — not supported", i, pt)
 		}
 		field := nrField(p, pt)
@@ -90,11 +110,11 @@ func translateNRRules(n nodestore.NodeInterface, c *ChangeConfig) error {
 			tot, _ := m["tot"].(string)
 			to, _ := m["to"].(string)
 			switch tot {
-			case "msg":
+			case nodebase.ValueTypeMessage:
 				translated = append(translated, ChangeRule{Op: "set", Field: field, FieldType: fieldType, FromField: to})
-			case "", "str", "num", "json", "bool", "bin", "env", "flow", "global":
+			case "", nodebase.ValueTypeString, nodebase.ValueTypeNumber, nodebase.ValueTypeJSON, nodebase.ValueTypeBoolean, nodebase.ValueTypeBinary, nodebase.ValueTypeEnvironment, nodebase.ValueTypeFlow, nodebase.ValueTypeGlobal:
 				translated = append(translated, ChangeRule{Op: "set", Field: field, FieldType: fieldType, Value: to, ValueType: tot})
-			case "jsonata":
+			case nodebase.ValueTypeJSONata:
 				// The expression is validated at deploy so invalid
 				// JSONata still fails loud.
 				if err := nodebase.CompileJSONata(to); err != nil {
@@ -112,10 +132,10 @@ func translateNRRules(n nodestore.NodeInterface, c *ChangeConfig) error {
 			}
 			to, _ := m["to"].(string)
 			tot, _ := m["tot"].(string)
-			if tot != "" && tot != "msg" {
+			if tot != "" && tot != nodebase.ValueTypeMessage {
 				return fmt.Errorf("change: rule %d move target uses type %q — not supported", i, tot)
 			}
-			translated = append(translated, ChangeRule{Op: "move", Field: field, Value: nrField(to, "msg")})
+			translated = append(translated, ChangeRule{Op: "move", Field: field, Value: nrField(to, nodebase.ValueTypeMessage)})
 		case "change":
 			if fieldType != "" {
 				return fmt.Errorf("change: rule %d rewrites %s context — not supported", i, fieldType)
@@ -145,8 +165,8 @@ func translateNRRules(n nodestore.NodeInterface, c *ChangeConfig) error {
 // regular expressions. Anything else is rejected.
 func nrPattern(from, fromt string) (string, error) {
 	switch fromt {
-	case "", "re":
-	case "str":
+	case "", nodebase.ValueTypeRegex:
+	case nodebase.ValueTypeString:
 		return regexp.QuoteMeta(from), nil
 	default:
 		return "", fmt.Errorf("uses Node-RED search type %q — not supported", fromt)
@@ -183,10 +203,10 @@ func nrPattern(from, fromt string) (string, error) {
 // For pt "flow"/"global" the field is the context key verbatim.
 func nrField(p, pt string) string {
 	if pt == "" {
-		pt = "msg"
+		pt = nodebase.ValueTypeMessage
 	}
 	switch {
-	case pt == "flow" || pt == "global":
+	case pt == nodebase.ValueTypeFlow || pt == nodebase.ValueTypeGlobal:
 		return p // context key, not a message path
 	case p == "payload":
 		return "payload"
@@ -234,14 +254,14 @@ var schema = map[string]interface{}{
 						"title":           "Field",
 						"format":          "typedinput",
 						"typeField":       "fieldType",
-						"typedInputTypes": []string{"msg", "flow", "global"},
+						"typedInputTypes": changeFieldTypes,
 					},
 					"value": map[string]interface{}{
 						"type":            "string",
 						"title":           "Value",
 						"format":          "typedinput",
 						"typeField":       "valueType",
-						"typedInputTypes": []string{"str", "num", "bool", "json", "msg", "env", "flow", "global", "jsonata"},
+						"typedInputTypes": changeValueTypes,
 					},
 					"pattern": map[string]string{
 						"type":  "string",
@@ -325,7 +345,7 @@ func (n *ChangeNode) Execute(ctx context.Context, input nodestore.MessageInterfa
 		case "set":
 			n.applySet(input, rule)
 		case "delete":
-			if rule.FieldType == "flow" || rule.FieldType == "global" {
+			if rule.FieldType == nodebase.ValueTypeFlow || rule.FieldType == nodebase.ValueTypeGlobal {
 				n.ruleContext().ContextDelete(rule.FieldType, rule.Field)
 				continue
 			}
@@ -361,7 +381,7 @@ func (n *ChangeNode) ruleContext() *nodebase.RuleContext {
 func (n *ChangeNode) applySet(input nodestore.MessageInterface, rule ChangeRule) {
 	var value interface{}
 	src := rule.FromField
-	if src == "" && rule.ValueType == "msg" {
+	if src == "" && rule.ValueType == nodebase.ValueTypeMessage {
 		src = rule.Value // typedInput "msg": Value is the source path
 	}
 	if src != "" {
@@ -379,42 +399,42 @@ func (n *ChangeNode) applySet(input nodestore.MessageInterface, rule ChangeRule)
 	} else {
 		rc := n.ruleContext()
 		switch rule.ValueType {
-		case "env":
+		case nodebase.ValueTypeEnvironment:
 			// Environment variable name -> its value; absent resolves
 			// to undefined (nil) like a missing context key.
 			v, _ := rc.Env(rule.Value)
 			value = v
-		case "flow", "global":
+		case nodebase.ValueTypeFlow, nodebase.ValueTypeGlobal:
 			v, _ := rc.ContextGet(rule.ValueType, rule.Value)
 			value = v
-		case "jsonata":
+		case nodebase.ValueTypeJSONata:
 			v, err := nodebase.EvalJSONataCtx(rule.Value, input, rc)
 			if err == nil {
 				value = v
 			}
-		case "num":
+		case nodebase.ValueTypeNumber:
 			if f, ok := nodebase.ParseNumericString(rule.Value); ok {
 				value = f
 			} else {
 				value = rule.Value
 			}
-		case "bool":
+		case nodebase.ValueTypeBoolean:
 			value = rule.Value == "true" || rule.Value == "1"
-		case "json":
+		case nodebase.ValueTypeJSON:
 			var v interface{}
 			if err := json.Unmarshal([]byte(rule.Value), &v); err == nil {
 				value = v
 			} else {
 				value = rule.Value
 			}
-		case "str":
+		case nodebase.ValueTypeString:
 			value = rule.Value // explicit string: no JSON coercion
 		default: // "" legacy — parse-if-JSON for backward compatibility
 			value = nodebase.ParseJSONOrString(rule.Value)
 		}
 	}
 
-	if rule.FieldType == "flow" || rule.FieldType == "global" {
+	if rule.FieldType == nodebase.ValueTypeFlow || rule.FieldType == nodebase.ValueTypeGlobal {
 		n.ruleContext().ContextSet(rule.FieldType, rule.Field, value)
 		return
 	}

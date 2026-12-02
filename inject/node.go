@@ -20,33 +20,14 @@ import (
 //go:embed editor.html
 var editorHTML string
 
-// Payload type values accepted by InjectConfig.PayloadType. The
-// string legacy value is retained for imported Node-RED configs.
+// Inject-specific payload type extensions. Common value types such as
+// str/num/bool/json/env/date/jsonata use nodebase.ValueType... so all
+// nodes share one spelling of the Node-RED typed-input vocabulary.
 const (
 	PayloadTypeTimestamp     = "timestamp"
-	PayloadTypeDate          = "date"
-	PayloadTypeJSON          = "json"
 	PayloadTypeString        = "string"
-	PayloadTypeStringLegacy  = "str"
-	PayloadTypeNumber        = "num"
-	PayloadTypeBoolean       = "bool"
-	PayloadTypeEnvironment   = "env"
 	PayloadTypeRandomInteger = "randomInteger"
 	PayloadTypeRandomDecimal = "randomDecimal"
-	PayloadTypeJSONata       = "jsonata"
-)
-
-// Typed-input values used by Node-RED's props array. They are a
-// separate vocabulary from payloadType even when some wire values
-// currently share the same spelling.
-const (
-	TypedInputTypeString      = "str"
-	TypedInputTypeNumber      = "num"
-	TypedInputTypeBoolean     = "bool"
-	TypedInputTypeJSON        = "json"
-	TypedInputTypeEnvironment = "env"
-	TypedInputTypeMessage     = "msg"
-	TypedInputTypeDate        = "date"
 )
 
 // Repeat mode values accepted by InjectConfig.RepeatType.
@@ -93,15 +74,15 @@ var schema = map[string]any{
 		"payloadType": map[string]any{
 			"type":  "string",
 			"title": "Payload Type",
-			"enum":  []string{PayloadTypeTimestamp, PayloadTypeDate, PayloadTypeJSON, PayloadTypeString, PayloadTypeNumber, PayloadTypeBoolean, PayloadTypeEnvironment, PayloadTypeRandomInteger, PayloadTypeRandomDecimal},
+			"enum":  []string{PayloadTypeTimestamp, nodebase.ValueTypeDate, nodebase.ValueTypeJSON, PayloadTypeString, nodebase.ValueTypeNumber, nodebase.ValueTypeBoolean, nodebase.ValueTypeEnvironment, PayloadTypeRandomInteger, PayloadTypeRandomDecimal},
 			"options": []map[string]any{
 				{"value": PayloadTypeTimestamp, "title": "timestamp", "description": "Current time in milliseconds"},
-				{"value": PayloadTypeDate, "title": "date", "description": "Current time in milliseconds, matching Node-RED's date choice"},
-				{"value": PayloadTypeJSON, "title": "json", "description": "Parse the payload field as JSON"},
+				{"value": nodebase.ValueTypeDate, "title": "date", "description": "Current time in milliseconds, matching Node-RED's date choice"},
+				{"value": nodebase.ValueTypeJSON, "title": "json", "description": "Parse the payload field as JSON"},
 				{"value": PayloadTypeString, "title": "string", "description": "Use the payload field as literal text"},
-				{"value": PayloadTypeNumber, "title": "number", "description": "Parse the payload field as a number"},
-				{"value": PayloadTypeBoolean, "title": "boolean", "description": "Parse the payload field as true or false"},
-				{"value": PayloadTypeEnvironment, "title": "environment variable", "description": "Read the environment variable named by the payload field"},
+				{"value": nodebase.ValueTypeNumber, "title": "number", "description": "Parse the payload field as a number"},
+				{"value": nodebase.ValueTypeBoolean, "title": "boolean", "description": "Parse the payload field as true or false"},
+				{"value": nodebase.ValueTypeEnvironment, "title": "environment variable", "description": "Read the environment variable named by the payload field"},
 				{"value": PayloadTypeRandomInteger, "title": "random integer", "description": "Generate a whole number between Minimum and Maximum, inclusive"},
 				{"value": PayloadTypeRandomDecimal, "title": "random decimal", "description": "Generate a decimal number between Minimum and Maximum"},
 			},
@@ -230,7 +211,7 @@ var schema = map[string]any{
 						"title":           "Value",
 						"format":          "typedinput",
 						"typeField":       "vt",
-						"typedInputTypes": []string{TypedInputTypeString, TypedInputTypeNumber, TypedInputTypeBoolean, TypedInputTypeJSON, TypedInputTypeEnvironment, TypedInputTypeMessage, TypedInputTypeDate},
+						"typedInputTypes": []string{nodebase.ValueTypeString, nodebase.ValueTypeNumber, nodebase.ValueTypeBoolean, nodebase.ValueTypeJSON, nodebase.ValueTypeEnvironment, nodebase.ValueTypeMessage, nodebase.ValueTypeDate},
 					},
 				},
 			},
@@ -397,19 +378,19 @@ func (n *InjectNode) buildPayload() nodestore.MessageInterface {
 
 	var data any
 	switch n.payloadType {
-	case PayloadTypeTimestamp, PayloadTypeDate:
+	case PayloadTypeTimestamp, nodebase.ValueTypeDate:
 		data = float64(time.Now().UnixMilli())
-	case PayloadTypeString, PayloadTypeStringLegacy:
+	case PayloadTypeString, nodebase.ValueTypeString:
 		data = n.payloadTemplate
-	case PayloadTypeNumber:
+	case nodebase.ValueTypeNumber:
 		if f, err := strconv.ParseFloat(strings.TrimSpace(n.payloadTemplate), 64); err == nil {
 			data = f
 		} else {
 			data = float64(0)
 		}
-	case PayloadTypeBoolean:
+	case nodebase.ValueTypeBoolean:
 		data = strings.TrimSpace(n.payloadTemplate) == "true"
-	case PayloadTypeEnvironment:
+	case nodebase.ValueTypeEnvironment:
 		data = os.Getenv(n.payloadTemplate)
 	case PayloadTypeRandomInteger:
 		lo, hi := n.randomRange()
@@ -428,7 +409,7 @@ func (n *InjectNode) buildPayload() nodestore.MessageInterface {
 	case PayloadTypeRandomDecimal:
 		lo, hi := n.randomRange()
 		data = lo + rand.Float64()*(hi-lo)
-	case PayloadTypeJSONata:
+	case nodebase.ValueTypeJSONata:
 		// Node-RED evaluates the payload expression against the message
 		// being injected (the resolved props above are in scope); an
 		// expression that fails or is undefined injects no payload.
@@ -511,7 +492,7 @@ func (n *InjectNode) Execute(ctx context.Context, input nodestore.MessageInterfa
 		if n.payloadTemplate == "" {
 			n.payloadType = PayloadTypeTimestamp
 		} else {
-			n.payloadType = PayloadTypeJSON
+			n.payloadType = nodebase.ValueTypeJSON
 		}
 	}
 	n.payload = n.buildPayload()
@@ -602,22 +583,22 @@ func (n *InjectNode) fire() {
 // unsupported types (jsonata, cred) pass through as the raw string.
 func propValue(vt, v string) any {
 	switch vt {
-	case TypedInputTypeNumber:
+	case nodebase.ValueTypeNumber:
 		if f, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil {
 			return f
 		}
 		return float64(0)
-	case TypedInputTypeBoolean:
+	case nodebase.ValueTypeBoolean:
 		return strings.TrimSpace(v) == "true"
-	case TypedInputTypeJSON:
+	case nodebase.ValueTypeJSON:
 		var data any
 		if err := json.Unmarshal([]byte(v), &data); err == nil {
 			return data
 		}
 		return nil
-	case TypedInputTypeEnvironment:
+	case nodebase.ValueTypeEnvironment:
 		return os.Getenv(v)
-	case TypedInputTypeDate:
+	case nodebase.ValueTypeDate:
 		return float64(time.Now().UnixMilli())
 	default: // str, msg, flow, global, bin, jsonata, cred
 		return v

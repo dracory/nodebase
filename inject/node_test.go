@@ -108,14 +108,14 @@ func TestInjectPayloadTypes(t *testing.T) {
 		return n.buildPayload()
 	}
 
-	if d := build(&InjectConfig{Payload: "3.5", PayloadType: PayloadTypeNumber}).GetPayload(); d != float64(3.5) {
+	if d := build(&InjectConfig{Payload: "3.5", PayloadType: nodebase.ValueTypeNumber}).GetPayload(); d != float64(3.5) {
 		t.Fatalf("num payload: got %v", d)
 	}
-	if d := build(&InjectConfig{Payload: "true", PayloadType: PayloadTypeBoolean}).GetPayload(); d != true {
+	if d := build(&InjectConfig{Payload: "true", PayloadType: nodebase.ValueTypeBoolean}).GetPayload(); d != true {
 		t.Fatalf("bool payload: got %v", d)
 	}
 	t.Setenv("NODEBASE_TEST_ENV", "seekrit")
-	if d := build(&InjectConfig{Payload: "NODEBASE_TEST_ENV", PayloadType: PayloadTypeEnvironment}).GetPayload(); d != "seekrit" {
+	if d := build(&InjectConfig{Payload: "NODEBASE_TEST_ENV", PayloadType: nodebase.ValueTypeEnvironment}).GetPayload(); d != "seekrit" {
 		t.Fatalf("env payload: got %v", d)
 	}
 }
@@ -370,11 +370,11 @@ func TestInjectJSONataPayload(t *testing.T) {
 		}
 		return n.buildPayload()
 	}
-	if d := build(&InjectConfig{Payload: "\"Hello, World!\"", PayloadType: PayloadTypeJSONata}).GetPayload(); d != "Hello, World!" {
+	if d := build(&InjectConfig{Payload: "\"Hello, World!\"", PayloadType: nodebase.ValueTypeJSONata}).GetPayload(); d != "Hello, World!" {
 		t.Fatalf("jsonata literal payload: got %v", d)
 	}
 	// The resolved props are in scope for the expression.
-	if d := build(&InjectConfig{Topic: "t1", Payload: "topic & \"!\"", PayloadType: PayloadTypeJSONata}).GetPayload(); d != "t1!" {
+	if d := build(&InjectConfig{Topic: "t1", Payload: "topic & \"!\"", PayloadType: nodebase.ValueTypeJSONata}).GetPayload(); d != "t1!" {
 		t.Fatalf("jsonata expression payload: got %v", d)
 	}
 }
@@ -415,7 +415,7 @@ func TestInjectSchemaEditorPresentation(t *testing.T) {
 		value, _ := option["value"].(string)
 		byValue[value] = option
 	}
-	if got := byValue[PayloadTypeNumber]["title"]; got != "number" {
+	if got := byValue[nodebase.ValueTypeNumber]["title"]; got != "number" {
 		t.Fatalf("num option should be labelled number, got %q", got)
 	}
 	for _, value := range []string{PayloadTypeRandomInteger, PayloadTypeRandomDecimal} {

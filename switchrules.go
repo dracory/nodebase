@@ -27,9 +27,9 @@ func EvalSwitchRuleCtx(rule SwitchRule, payload nodestore.MessageInterface, rc *
 	var value interface{}
 	found := false
 	switch {
-	case rule.PropertyType == "flow" || rule.PropertyType == "global":
+	case rule.PropertyType == ValueTypeFlow || rule.PropertyType == ValueTypeGlobal:
 		value, found = rc.ContextGet(rule.PropertyType, rule.Property)
-	case rule.PropertyType == "jsonata":
+	case rule.PropertyType == ValueTypeJSONata:
 		// The switch value is a JSONata expression evaluated against
 		// the whole message (Node-RED propertyType "jsonata").
 		if payload != nil {
@@ -315,13 +315,13 @@ func (r SwitchRule) expectedValue2(payload nodestore.MessageInterface, rc *RuleC
 // string, msg reads a message property, anything else stays a string.
 func resolveRuleValue(value, valueType string, payload nodestore.MessageInterface, rc *RuleContext) interface{} {
 	switch valueType {
-	case "env":
+	case ValueTypeEnvironment:
 		v, _ := rc.Env(value)
 		return v
-	case "flow", "global":
+	case ValueTypeFlow, ValueTypeGlobal:
 		v, _ := rc.ContextGet(valueType, value)
 		return v
-	case "jsonata":
+	case ValueTypeJSONata:
 		// The comparison value is a JSONata expression evaluated
 		// against the message — Node-RED's vt:"jsonata" typedInput.
 		v, err := EvalJSONataCtx(value, payload, rc)
@@ -329,20 +329,20 @@ func resolveRuleValue(value, valueType string, payload nodestore.MessageInterfac
 			return nil
 		}
 		return v
-	case "num":
+	case ValueTypeNumber:
 		if f, ok := ParseNumericString(value); ok {
 			return f
 		}
 		return value
-	case "bool":
+	case ValueTypeBoolean:
 		return value == "true" || value == "1"
-	case "json":
+	case ValueTypeJSON:
 		var v interface{}
 		if err := json.Unmarshal([]byte(value), &v); err == nil {
 			return v
 		}
 		return value
-	case "msg":
+	case ValueTypeMessage:
 		// The comparison value is itself read from the message —
 		// "payload"/"payload.x" resolve into Data like Property,
 		// anything else hits metadata first, then the payload map.

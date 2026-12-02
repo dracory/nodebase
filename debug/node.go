@@ -199,7 +199,7 @@ func debugMessage(node nodestore.NodeInterface, out nodestore.MessageInterface) 
 
 	complete, _ := node.GetData()["complete"].(string)
 	var value interface{}
-	if tt, _ := node.GetData()["targetType"].(string); tt == "jsonata" && complete != "" {
+	if tt, _ := node.GetData()["targetType"].(string); tt == nodebase.ValueTypeJSONata && complete != "" {
 		// Node-RED's "expression" option: complete holds a JSONata
 		// expression evaluated against the whole message.
 		v, err := nodebase.EvalJSONata(complete, out)

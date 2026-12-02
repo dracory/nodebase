@@ -590,21 +590,21 @@ func (n *JoinNode) reduceAndSend(msgs []nodestore.MessageInterface, count int) (
 // serialized string, everything else stays a string.
 func (n *JoinNode) reduceInit() (interface{}, error) {
 	switch n.config.ReduceInitType {
-	case "num":
+	case nodebase.ValueTypeNumber:
 		f, err := strconv.ParseFloat(n.config.ReduceInit, 64)
 		if err != nil {
 			return nil, fmt.Errorf("join: invalid reduceInit %q: %w", n.config.ReduceInit, err)
 		}
 		return f, nil
-	case "json":
+	case nodebase.ValueTypeJSON:
 		var v interface{}
 		if err := json.Unmarshal([]byte(n.config.ReduceInit), &v); err != nil {
 			return nil, fmt.Errorf("join: invalid reduceInit JSON %q: %w", n.config.ReduceInit, err)
 		}
 		return v, nil
-	case "bool":
+	case nodebase.ValueTypeBoolean:
 		return n.config.ReduceInit == "true", nil
-	case "msg", "flow", "global", "env":
+	case nodebase.ValueTypeMessage, nodebase.ValueTypeFlow, nodebase.ValueTypeGlobal, nodebase.ValueTypeEnvironment:
 		// Rarely used for reduce; resolve via message-property seams
 		// is out of scope — treat as literal.
 		return n.config.ReduceInit, nil

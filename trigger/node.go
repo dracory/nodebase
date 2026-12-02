@@ -25,6 +25,19 @@ const (
 	modeBlock = "block"
 )
 
+// triggerValueTypes is the trigger-specific subset of the shared
+// Node-RED typed-input vocabulary accepted by op1type/op2type.
+var triggerValueTypes = []string{
+	nodebase.ValueTypeString,
+	nodebase.ValueTypeNumber,
+	nodebase.ValueTypeBoolean,
+	nodebase.ValueTypeJSON,
+	nodebase.ValueTypePayload,
+	nodebase.ValueTypeDate,
+	nodebase.ValueTypeBinary,
+	nodebase.ValueTypeEnvironment,
+}
+
 //go:embed editor.html
 var editorHTML string
 
@@ -63,13 +76,13 @@ var schema = map[string]interface{}{
 			"description":     "Value sent immediately on output 1 (parsed per op1type)",
 			"format":          "typedinput",
 			"typeField":       "op1type",
-			"typedInputTypes": []string{"str", "num", "bool", "json", "payload", "date", "bin", "env"},
+			"typedInputTypes": triggerValueTypes,
 		},
 		"op1type": map[string]interface{}{
 			"type":    "string",
 			"title":   "First Output Type",
-			"enum":    []string{"str", "num", "bool", "json", "payload", "date", "bin", "env"},
-			"default": "str",
+			"enum":    triggerValueTypes,
+			"default": nodebase.ValueTypeString,
 		},
 		"then": map[string]interface{}{
 			"type":    "string",
@@ -87,14 +100,14 @@ var schema = map[string]interface{}{
 			"description":     "Value sent after the delay (parsed per op2type)",
 			"format":          "typedinput",
 			"typeField":       "op2type",
-			"typedInputTypes": []string{"str", "num", "bool", "json", "payload", "date", "bin", "env"},
+			"typedInputTypes": triggerValueTypes,
 			"showIf":          map[string]string{"then": "wait"},
 		},
 		"op2type": map[string]interface{}{
 			"type":    "string",
 			"title":   "Second Output Type",
-			"enum":    []string{"str", "num", "bool", "json", "payload", "date", "bin", "env"},
-			"default": "str",
+			"enum":    triggerValueTypes,
+			"default": nodebase.ValueTypeString,
 			"showIf":  map[string]string{"then": "wait"},
 		},
 		"duration": map[string]interface{}{
@@ -848,7 +861,7 @@ func (n *TriggerNode) state() *triggerState {
 // host's layered node env first, then the process environment — the
 // same seam env.get uses) on top of triggerValue.
 func (n *TriggerNode) opValue(kind, raw string, input nodestore.MessageInterface) interface{} {
-	if kind == "env" {
+	if kind == nodebase.ValueTypeEnvironment {
 		rc := &nodebase.RuleContext{Host: n.host, WorkflowID: n.workflowID, NodeID: n.GetID()}
 		if v, ok := rc.Env(raw); ok {
 			return v
@@ -865,24 +878,24 @@ func (n *TriggerNode) opValue(kind, raw string, input nodestore.MessageInterface
 // byte array or base64), str/empty (raw string).
 func triggerValue(kind, raw string, input nodestore.MessageInterface) interface{} {
 	switch kind {
-	case "date":
+	case nodebase.ValueTypeDate:
 		return float64(time.Now().UnixMilli())
-	case "bin":
+	case nodebase.ValueTypeBinary:
 		return decodeBin(raw)
-	case "num":
+	case nodebase.ValueTypeNumber:
 		if f, ok := nodebase.ParseNumeric(raw); ok {
 			return f
 		}
 		return float64(0)
-	case "bool":
+	case nodebase.ValueTypeBoolean:
 		return raw == "true"
-	case "json":
+	case nodebase.ValueTypeJSON:
 		var v interface{}
 		if err := json.Unmarshal([]byte(raw), &v); err == nil {
 			return v
 		}
 		return nil
-	case "payload":
+	case nodebase.ValueTypePayload:
 		if input != nil {
 			return input.GetPayload()
 		}
@@ -936,12 +949,12 @@ func isTruthyMetadata(input nodestore.MessageInterface, key string) bool {
 // Validate checks the trigger node configuration
 func (n *TriggerNode) Validate() error {
 	switch n.config.Op1Type {
-	case "", "str", "num", "bool", "json", "payload", "date", "bin", "env":
+	case "", nodebase.ValueTypeString, nodebase.ValueTypeNumber, nodebase.ValueTypeBoolean, nodebase.ValueTypeJSON, nodebase.ValueTypePayload, nodebase.ValueTypeDate, nodebase.ValueTypeBinary, nodebase.ValueTypeEnvironment:
 	default:
 		return fmt.Errorf("invalid op1type %q", n.config.Op1Type)
 	}
 	switch n.config.Op2Type {
-	case "", "str", "num", "bool", "json", "payload", "date", "bin", "env":
+	case "", nodebase.ValueTypeString, nodebase.ValueTypeNumber, nodebase.ValueTypeBoolean, nodebase.ValueTypeJSON, nodebase.ValueTypePayload, nodebase.ValueTypeDate, nodebase.ValueTypeBinary, nodebase.ValueTypeEnvironment:
 	default:
 		return fmt.Errorf("invalid op2type %q", n.config.Op2Type)
 	}
