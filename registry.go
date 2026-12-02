@@ -34,8 +34,8 @@ type NodeFactory func(node nodestore.NodeInterface, host NodeHost) (NodeExecutor
 // "format":"credential", numeric "order", "showIf"/"hideIf"
 // visibility clauses whose expected values may be scalars or arrays,
 // and "fallbackKey"/"fallbackValueMap" legacy-value adoption. Set
-// groups registrations
-// Node-RED nodeSet-style ("core" for built-ins, the pack name for
+// groups registrations Node-RED nodeSet-style ("core" for built-ins,
+// the pack name for
 // third-party) so the palette can group and a future enable/disable
 // can operate per set. EditorHTML optionally carries the node's
 // Node-RED-style editor bundle (config dialog markup + help text);

@@ -5,6 +5,7 @@ package template
 
 import (
 	"context"
+	"reflect"
 	"testing"
 
 	"github.com/dracory/nodebase"
@@ -151,6 +152,35 @@ func TestTemplateFormatBoundary(t *testing.T) {
 	}
 	if got := nrMsg.GetPayload(); got != "payload=foo" {
 		t.Fatalf("Node-RED format handlebars should keep mustache rendering, got %v", got)
+	}
+}
+
+func TestTemplateLegacyEditorMigrationPreservesExecution(t *testing.T) {
+	cases := []struct {
+		name     string
+		format   string
+		output   string
+		template string
+	}{
+		{name: "json", format: "json", output: "json", template: `{"echo":"{{.name}}"}`},
+		{name: "text", format: "text", output: "str", template: `hi {{.name}}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			legacy := newNode(&TemplateConfig{Template: tc.template, Format: tc.format})
+			migrated := newNode(&TemplateConfig{Template: tc.template, Format: tc.format, Syntax: "gotemplate", Output: tc.output})
+			legacyMsg := nodestore.NewMessage().SetPayload(map[string]any{"name": "bob"})
+			migratedMsg := nodestore.NewMessage().SetPayload(map[string]any{"name": "bob"})
+			if _, err := legacy.Execute(context.Background(), legacyMsg); err != nil {
+				t.Fatalf("legacy execute failed: %v", err)
+			}
+			if _, err := migrated.Execute(context.Background(), migratedMsg); err != nil {
+				t.Fatalf("migrated execute failed: %v", err)
+			}
+			if !reflect.DeepEqual(legacyMsg.GetPayload(), migratedMsg.GetPayload()) {
+				t.Fatalf("migrated payload = %#v, legacy payload = %#v", migratedMsg.GetPayload(), legacyMsg.GetPayload())
+			}
+		})
 	}
 }
 

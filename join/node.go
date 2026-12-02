@@ -776,7 +776,7 @@ func (n *JoinNode) useParts() bool {
 // joiner returns the string-build delimiter (joinerType "str"
 // unescapes \n and friends)
 func (n *JoinNode) joiner() string {
-	if n.config.JoinerType == "" || n.config.JoinerType == "str" {
+	if n.config.JoinerType == "" || nodebase.NormalizeValueType(n.config.JoinerType) == nodebase.ValueTypeString {
 		return nodebase.UnescapeDelim(n.config.Joiner)
 	}
 	return n.config.Joiner
