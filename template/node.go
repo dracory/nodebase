@@ -57,10 +57,32 @@ var schema = map[string]interface{}{
 			"default":     "mustache",
 			"description": "mustache = Node-RED parity; gotemplate = Go text/template (extension-only); plain = no rendering",
 		},
+		"editorFormat": map[string]interface{}{
+			"type":  "string",
+			"title": "Highlighting",
+			"options": []map[string]interface{}{
+				{"value": "handlebars", "title": "mustache"},
+				{"value": "html", "title": "HTML"},
+				{"value": "json", "title": "JSON"},
+				{"value": "javascript", "title": "JavaScript"},
+				{"value": "css", "title": "CSS"},
+				{"value": "markdown", "title": "Markdown"},
+				{"value": "php", "title": "PHP"},
+				{"value": "python", "title": "Python"},
+				{"value": "sql", "title": "SQL"},
+				{"value": "yaml", "title": "YAML"},
+				{"value": "text", "title": "none"},
+			},
+			"default":     "handlebars",
+			"fallbackKey": "format",
+			"description": "Editor syntax highlighting only — does not affect template rendering or output parsing",
+		},
 		"template": map[string]interface{}{
-			"type":        "string",
-			"title":       "Template",
-			"description": "Template rendered against the message (e.g. {\"echo\": \"{{payload.body.name}}\"})",
+			"type":          "string",
+			"format":        "code",
+			"codeModeField": "editorFormat",
+			"title":         "Template",
+			"description":   "Template rendered against the message (e.g. {\"echo\": \"{{payload.body.name}}\"})",
 		},
 		"field": map[string]interface{}{
 			"type":        "string",
@@ -182,14 +204,16 @@ func (n *TemplateNode) Execute(ctx context.Context, input nodestore.MessageInter
 }
 
 // syntax resolves the effective syntax. "mustache" is the default for
-// parity with Node-RED imported flows. Pre-mustache flows carry
-// the legacy "format" field but no "syntax"; they keep the Go
-// text/template behaviour they were saved with.
+// parity with Node-RED imported flows. Pre-mustache flows carry the
+// legacy output-oriented "format" values json/text but no "syntax";
+// those alone keep the Go text/template behaviour they were saved
+// with. Node-RED's other format values are editor highlighting modes.
 func (n *TemplateNode) syntax() string {
 	if n.config.Syntax != "" {
 		return n.config.Syntax
 	}
-	if n.config.Format != "" {
+	switch n.config.Format {
+	case "json", "text":
 		return "gotemplate"
 	}
 	return "mustache"

@@ -71,3 +71,66 @@ func TestTemplateErrors(t *testing.T) {
 		t.Fatal("expected mustache parse error")
 	}
 }
+
+func TestTemplateSchemaCodeEditor(t *testing.T) {
+	props := schema["properties"].(map[string]interface{})
+	templateProp := props["template"].(map[string]interface{})
+	if templateProp["format"] != "code" {
+		t.Fatalf("template property should use the code editor, got %#v", templateProp["format"])
+	}
+	if templateProp["codeModeField"] != "editorFormat" {
+		t.Fatalf("template code editor should be controlled by editorFormat, got %#v", templateProp["codeModeField"])
+	}
+
+	editorFormat := props["editorFormat"].(map[string]interface{})
+	if editorFormat["default"] != "handlebars" {
+		t.Fatalf("highlighting default should be handlebars/mustache, got %#v", editorFormat["default"])
+	}
+	if editorFormat["fallbackKey"] != "format" {
+		t.Fatalf("highlighting should adopt the Node-RED format interop value, got %#v", editorFormat["fallbackKey"])
+	}
+	options, ok := editorFormat["options"].([]map[string]interface{})
+	if !ok {
+		t.Fatalf("highlighting options missing or wrong shape: %#v", editorFormat["options"])
+	}
+	got := make([]string, 0, len(options))
+	for _, option := range options {
+		value, _ := option["value"].(string)
+		got = append(got, value)
+	}
+	want := []string{"handlebars", "html", "json", "javascript", "css", "markdown", "php", "python", "sql", "yaml", "text"}
+	if len(got) != len(want) {
+		t.Fatalf("highlighting option count = %d, want %d: %v", len(got), len(want), got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("highlighting options = %v, want %v", got, want)
+		}
+	}
+}
+
+func TestTemplateFormatBoundary(t *testing.T) {
+	// Legacy pre-mustache configurations used format json/text together
+	// with Go text/template bodies and no syntax key. That runtime meaning
+	// must survive the editor-highlighting feature.
+	legacy := newNode(&TemplateConfig{Template: `hi {{.name}}`, Format: "text"})
+	legacyMsg := nodestore.NewMessage().SetPayload(map[string]interface{}{"name": "bob"})
+	if _, err := legacy.Execute(context.Background(), legacyMsg); err != nil {
+		t.Fatalf("legacy execute failed: %v", err)
+	}
+	if got := legacyMsg.GetPayload(); got != "hi bob" {
+		t.Fatalf("legacy format text should keep Go template rendering, got %v", got)
+	}
+
+	// Node-RED uses format=handlebars as an editor highlighting preference.
+	// Without an explicit legacy syntax it must not be mistaken for the old
+	// GoFlow format alias.
+	nr := newNode(&TemplateConfig{Template: `payload={{payload}}`, Format: "handlebars"})
+	nrMsg := nodestore.NewMessage().SetPayload("foo")
+	if _, err := nr.Execute(context.Background(), nrMsg); err != nil {
+		t.Fatalf("mustache execute failed: %v", err)
+	}
+	if got := nrMsg.GetPayload(); got != "payload=foo" {
+		t.Fatalf("Node-RED format handlebars should keep mustache rendering, got %v", got)
+	}
+}
