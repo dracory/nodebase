@@ -1,5 +1,7 @@
 package nodebase
 
+import nodestore "github.com/dracory/nodestore"
+
 // Canonical typed-input/value-type values shared by node schemas,
 // runtime coercion, and flow-constructing code. Node-specific
 // extensions (for example inject's timestamp or random payload types)
@@ -25,46 +27,12 @@ const (
 // use the abbreviated spellings; canonical flow data and runtime
 // comparisons use the full words.
 func NormalizeValueType(value string) string {
-	switch value {
-	case "str":
-		return ValueTypeString
-	case "num":
-		return ValueTypeNumber
-	case "bool":
-		return ValueTypeBoolean
-	case "msg":
-		return ValueTypeMessage
-	case "env":
-		return ValueTypeEnvironment
-	case "bin":
-		return ValueTypeBinary
-	case "re":
-		return ValueTypeRegex
-	default:
-		return value
-	}
+	return nodestore.NodeREDValueTypeToCanonical(value)
 }
 
 // NodeREDValueType maps a canonical value type back to Node-RED's
 // serialized spelling for export. Values already in Node-RED form (or
 // outside the typed-input vocabulary) pass through unchanged.
 func NodeREDValueType(value string) string {
-	switch value {
-	case ValueTypeString:
-		return "str"
-	case ValueTypeNumber:
-		return "num"
-	case ValueTypeBoolean:
-		return "bool"
-	case ValueTypeMessage:
-		return "msg"
-	case ValueTypeEnvironment:
-		return "env"
-	case ValueTypeBinary:
-		return "bin"
-	case ValueTypeRegex:
-		return "re"
-	default:
-		return value
-	}
+	return nodestore.CanonicalValueTypeToNodeRED(value)
 }

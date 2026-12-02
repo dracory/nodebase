@@ -18,7 +18,7 @@ This node is registered as `inject` and runs as part of a workflow. Its exact ru
 | `once` | `boolean` | `false` | Fire Once on Deploy — Inject the payload immediately when the workflow is deployed |
 | `onceDelay` | `number` | `0.1` | After a Delay of — Seconds to wait before the initial inject (Node-RED's onceDelay, default 0.1) |
 | `payload` | `string` |  | Payload — Data injected as the message — interpreted per Payload Type (unused for timestamp/date and hidden for random types) |
-| `payloadType` | `string` | `timestamp` | Payload Type — timestamp/date current time, json, string, number (`num` stored value), boolean, environment variable, random integer, or random decimal |
+| `payloadType` | `string` | `timestamp` | Payload Type — timestamp/date current time, json, string, number, boolean, environment variable, random integer, or random decimal |
 | `props` | `array` |  | Properties — Node-RED-style message properties to inject — each {p, v, vt}. "payload" sets msg.Payload, "topic" the topic, other names land in message metadata. |
 | `randomMin` | `number` | `0` | Minimum — lowest random value to generate for random integer/decimal payloads |
 | `randomMax` | `number` | `100` | Maximum — highest random value to generate for random integer/decimal payloads |
@@ -29,6 +29,6 @@ This node is registered as `inject` and runs as part of a workflow. Its exact ru
 ## Implementation
 
 - `node.go` contains the executor, validation, schema, and registration.
-- Payload type and repeat mode wire values are exposed as `PayloadType...` and `RepeatType...` constants so flow-constructing code does not need to repeat string literals.
+- Inject-specific payload and repeat mode wire values are exposed as `PayloadType...` and `RepeatType...` constants; common typed-input values use shared `nodebase.ValueType...` constants.
 - `editor.html` contains the editor integration.
 - `node_test.go`, when present, contains behavioral tests.
