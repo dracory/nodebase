@@ -13,6 +13,7 @@ require (
 	github.com/emersion/go-imap v1.2.1
 	github.com/jlaffaye/ftp v0.2.4
 	github.com/jung-kurt/gofpdf/v2 v2.17.3
+	github.com/kentonium3/rrule-go v1.9.0
 	github.com/ledongthuc/pdf v0.0.0-20261125152515-e8918f005efa
 	github.com/pkg/sftp v1.13.13
 	github.com/spf13/cast v1.10.0

@@ -52,6 +52,7 @@ import (
 	_ "github.com/dracory/nodebase/queue"
 	_ "github.com/dracory/nodebase/range"
 	_ "github.com/dracory/nodebase/rbe"
+	_ "github.com/dracory/nodebase/schedule"
 	_ "github.com/dracory/nodebase/sort"
 	_ "github.com/dracory/nodebase/split"
 	_ "github.com/dracory/nodebase/status"

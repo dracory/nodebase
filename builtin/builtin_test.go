@@ -71,3 +71,20 @@ func TestUUIDTypeRegistered(t *testing.T) {
 		t.Fatalf("uuid registration incomplete: %+v", reg)
 	}
 }
+
+// TestScheduleTypeRegistered proves the schedule folder is included in the
+// builtin blank-import aggregation and exposes the metadata the palette and
+// schema-driven editor consume through the normal public registry path.
+func TestScheduleTypeRegistered(t *testing.T) {
+	reg, ok := nodebase.RegisteredNode("schedule")
+	if !ok {
+		t.Fatal("schedule not registered through builtin aggregation")
+	}
+	d := reg.Descriptor
+	if reg.Factory == nil || d.Type != "schedule" || d.Name != "Schedule" || d.Category != "Triggers" {
+		t.Fatalf("schedule registration incomplete: %+v", reg)
+	}
+	if d.Schema == nil || d.EditorHTML == "" {
+		t.Fatalf("schedule schema/editor metadata incomplete: %+v", d)
+	}
+}

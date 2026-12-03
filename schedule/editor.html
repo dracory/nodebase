@@ -1,0 +1,24 @@
+<div class="node-editor" data-node-type="schedule"></div>
+
+<div class="node-help" data-node-type="schedule">
+  <h4>Schedule</h4>
+  <p>
+    Fires one message for each occurrence of an RFC 5545 recurrence rule
+    (RRULE). Enter either a bare rule or the two-line DTSTART/RRULE form.
+  </p>
+  <pre>DTSTART:20260101T090000
+RRULE:FREQ=DAILY</pre>
+  <pre>DTSTART;TZID=America/New_York:20260105T090000
+RRULE:FREQ=WEEKLY;BYDAY=MO,WE,FR</pre>
+  <pre>RRULE:FREQ=HOURLY;INTERVAL=2</pre>
+  <pre>RRULE:FREQ=MONTHLY;BYMONTHDAY=15;COUNT=12</pre>
+  <ul>
+    <li>The timezone field is empty for server-local time, or an IANA name such as <code>UTC</code> or <code>America/New_York</code>.</li>
+    <li>Floating DTSTART/UNTIL values use that timezone. UTC values ending in <code>Z</code> and DTSTART values with their own <code>TZID</code> keep their declared timezone.</li>
+    <li>Without DTSTART, deployment time is the recurrence start. Exactly-at-start occurrences are exclusive: an explicit future DTSTART is included, but the next fire is strictly after the current time, so a DTSTART exactly equal to the deployment instant is not emitted.</li>
+    <li>Payload supports timestamp/date, JSON, string, number, boolean, and environment variable types. The payload is evaluated on each fire; the topic is copied to message metadata.</li>
+    <li>A valid rule that is exhausted or starts in the future remains dormant without spinning.</li>
+    <li>If a timer fires late, the following occurrence is computed from the actual fire time; missed occurrences are not replayed.</li>
+    <li>Schedules are in-memory, single-instance timers. They are not persistent across restarts and do not provide distributed claiming or exactly-once delivery.</li>
+  </ul>
+</div>
