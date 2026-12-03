@@ -313,3 +313,27 @@ func TestTranslateNRRulesJSONata(t *testing.T) {
 		t.Fatal("invalid JSONata expression should fail translation")
 	}
 }
+
+// TestSchemaSeparatesFieldAndValueVocabularies proves the field selector
+// exposes Node-RED's msg/flow/global property scopes while the value
+// typed-input exposes canonical value types. The two msg spellings are
+// not the same contract.
+func TestSchemaSeparatesFieldAndValueVocabularies(t *testing.T) {
+	if len(changeFieldTypes) == 0 || changeFieldTypes[0] != "msg" {
+		t.Fatalf("field scopes should start with msg, got %#v", changeFieldTypes)
+	}
+	for _, scope := range changeFieldTypes {
+		if scope == "message" {
+			t.Fatalf("field scopes must not use typed-input message: %#v", changeFieldTypes)
+		}
+	}
+	foundMessage := false
+	for _, valueType := range changeValueTypes {
+		if valueType == "message" {
+			foundMessage = true
+		}
+	}
+	if !foundMessage {
+		t.Fatalf("value types should include canonical message: %#v", changeValueTypes)
+	}
+}

@@ -16,12 +16,12 @@ import (
 //go:embed editor.html
 var editorHTML string
 
-// changeFieldTypes and changeValueTypes are the change-node subsets
-// of the shared Node-RED typed-input vocabulary exposed by the schema.
+// changeFieldTypes is the property-scope vocabulary for rule targets;
+// changeValueTypes is the typed-input vocabulary for rule values.
 var changeFieldTypes = []string{
-	nodebase.ValueTypeMessage,
-	nodebase.ValueTypeFlow,
-	nodebase.ValueTypeGlobal,
+	nodebase.PropertyScopeMessage,
+	nodebase.PropertyScopeFlow,
+	nodebase.PropertyScopeGlobal,
 }
 
 var changeValueTypes = []string{
@@ -47,7 +47,7 @@ func factory(n nodestore.NodeInterface, e nodebase.NodeHost) (nodebase.NodeExecu
 	// Fail loud at deploy when a rule needs context the host cannot
 	// provide — a silently skipped write would diverge downstream.
 	for _, r := range c.Rules {
-		needsContext := r.FieldType == nodebase.ValueTypeFlow || r.FieldType == nodebase.ValueTypeGlobal ||
+		needsContext := r.FieldType == nodebase.PropertyScopeFlow || r.FieldType == nodebase.PropertyScopeGlobal ||
 			r.ValueType == nodebase.ValueTypeFlow || r.ValueType == nodebase.ValueTypeGlobal
 		if needsContext && (e == nil || e.ResolvedContextStore() == nil) {
 			return nil, fmt.Errorf("change: rule uses %s context but the host provides no context store", ptContext(r))
@@ -95,14 +95,14 @@ func translateNRRules(n nodestore.NodeInterface, c *ChangeConfig) error {
 		}
 		t, _ := m["t"].(string)
 		pt, _ := m["pt"].(string)
-		pt = nodebase.NormalizeValueType(pt)
+		pt = nodebase.NormalizePropertyScope(pt)
 		p, _ := m["p"].(string)
 		// pt selects the target scope: "msg" (default) writes into the
 		// message, "flow"/"global" write the context store.
 		fieldType := ""
-		if pt == nodebase.ValueTypeFlow || pt == nodebase.ValueTypeGlobal {
+		if pt == nodebase.PropertyScopeFlow || pt == nodebase.PropertyScopeGlobal {
 			fieldType = pt
-		} else if pt != "" && pt != nodebase.ValueTypeMessage {
+		} else if pt != "" && pt != nodebase.PropertyScopeMessage {
 			return fmt.Errorf("change: rule %d targets %q — not supported", i, pt)
 		}
 		field := nrField(p, pt)
@@ -138,7 +138,7 @@ func translateNRRules(n nodestore.NodeInterface, c *ChangeConfig) error {
 			if tot != "" && tot != nodebase.ValueTypeMessage {
 				return fmt.Errorf("change: rule %d move target uses type %q — not supported", i, tot)
 			}
-			translated = append(translated, ChangeRule{Op: "move", Field: field, Value: nrField(to, nodebase.ValueTypeMessage)})
+			translated = append(translated, ChangeRule{Op: "move", Field: field, Value: nrField(to, nodebase.PropertyScopeMessage)})
 		case "change":
 			if fieldType != "" {
 				return fmt.Errorf("change: rule %d rewrites %s context — not supported", i, fieldType)
@@ -207,10 +207,10 @@ func nrPattern(from, fromt string) (string, error) {
 // For pt "flow"/"global" the field is the context key verbatim.
 func nrField(p, pt string) string {
 	if pt == "" {
-		pt = nodebase.ValueTypeMessage
+		pt = nodebase.PropertyScopeMessage
 	}
 	switch {
-	case pt == nodebase.ValueTypeFlow || pt == nodebase.ValueTypeGlobal:
+	case pt == nodebase.PropertyScopeFlow || pt == nodebase.PropertyScopeGlobal:
 		return p // context key, not a message path
 	case p == "payload":
 		return "payload"
@@ -331,7 +331,7 @@ type ChangeNode struct {
 // absent values.
 func NewChangeNode(node nodestore.NodeInterface, config *ChangeConfig, host ...nodebase.NodeHost) *ChangeNode {
 	for i := range config.Rules {
-		config.Rules[i].FieldType = nodebase.NormalizeValueType(config.Rules[i].FieldType)
+		config.Rules[i].FieldType = nodebase.NormalizePropertyScope(config.Rules[i].FieldType)
 		config.Rules[i].ValueType = nodebase.NormalizeValueType(config.Rules[i].ValueType)
 	}
 	c := &ChangeNode{
@@ -353,7 +353,7 @@ func (n *ChangeNode) Execute(ctx context.Context, input nodestore.MessageInterfa
 		case "set":
 			n.applySet(input, rule)
 		case "delete":
-			if rule.FieldType == nodebase.ValueTypeFlow || rule.FieldType == nodebase.ValueTypeGlobal {
+			if rule.FieldType == nodebase.PropertyScopeFlow || rule.FieldType == nodebase.PropertyScopeGlobal {
 				n.ruleContext().ContextDelete(rule.FieldType, rule.Field)
 				continue
 			}
@@ -442,7 +442,7 @@ func (n *ChangeNode) applySet(input nodestore.MessageInterface, rule ChangeRule)
 		}
 	}
 
-	if rule.FieldType == nodebase.ValueTypeFlow || rule.FieldType == nodebase.ValueTypeGlobal {
+	if rule.FieldType == nodebase.PropertyScopeFlow || rule.FieldType == nodebase.PropertyScopeGlobal {
 		n.ruleContext().ContextSet(rule.FieldType, rule.Field, value)
 		return
 	}

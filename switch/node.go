@@ -69,7 +69,7 @@ func translateNRRules(n nodestore.NodeInterface, c *SwitchConfig) error {
 	// type selector once on the node ("msg"/"flow"/"global"/"jsonata").
 	nodeProp, _ := n.GetData()["property"].(string)
 	propType, _ := n.GetData()["propertyType"].(string)
-	propType = nodebase.NormalizeValueType(propType)
+	propType = nodebase.NormalizePropertyScope(propType)
 	translated := make([]nodebase.SwitchRule, 0, len(raw))
 	for i, r := range raw {
 		m, ok := r.(map[string]interface{})
@@ -94,10 +94,10 @@ func translateNRRules(n nodestore.NodeInterface, c *SwitchConfig) error {
 		if t == "true" || t == "false" {
 			propType := propType
 			if pt, _ := m["pt"].(string); pt != "" {
-				propType = nodebase.NormalizeValueType(pt)
+				propType = nodebase.NormalizePropertyScope(pt)
 			}
 			switch {
-			case propType == nodebase.ValueTypeFlow || propType == nodebase.ValueTypeGlobal:
+			case propType == nodebase.PropertyScopeFlow || propType == nodebase.PropertyScopeGlobal:
 				translated = append(translated, nodebase.SwitchRule{Property: p, PropertyType: propType, Op: "eq", Value: t, ValueType: nodebase.ValueTypeBoolean})
 			case propType == nodebase.ValueTypeJSONata:
 				if err := nodebase.CompileJSONata(p); err != nil {
@@ -128,18 +128,18 @@ func translateNRRules(n nodestore.NodeInterface, c *SwitchConfig) error {
 		// rule does not carry its own — upstream serializes context
 		// reads as node-level propertyType:"flow"/"global".
 		pt, _ := m["pt"].(string)
-		pt = nodebase.NormalizeValueType(pt)
+		pt = nodebase.NormalizePropertyScope(pt)
 		if pt == "" {
 			pt = propType
 		}
 		if pt == "" {
-			pt = nodebase.ValueTypeMessage
+			pt = nodebase.PropertyScopeMessage
 		}
 		var propType2 string
 		switch pt {
-		case nodebase.ValueTypeMessage:
+		case nodebase.PropertyScopeMessage:
 			p = nrSwitchPath(p)
-		case nodebase.ValueTypeFlow, nodebase.ValueTypeGlobal:
+		case nodebase.PropertyScopeFlow, nodebase.PropertyScopeGlobal:
 			propType2 = pt // Property stays the raw context key
 		case nodebase.ValueTypeJSONata:
 			if err := nodebase.CompileJSONata(p); err != nil {
@@ -310,7 +310,7 @@ type SwitchNode struct {
 // it, rules reading flow/global context or env vars simply miss.
 func NewSwitchNode(node nodestore.NodeInterface, config *SwitchConfig, host ...nodebase.NodeHost) *SwitchNode {
 	for i := range config.Rules {
-		config.Rules[i].PropertyType = nodebase.NormalizeValueType(config.Rules[i].PropertyType)
+		config.Rules[i].PropertyType = nodebase.NormalizePropertyScope(config.Rules[i].PropertyType)
 		config.Rules[i].ValueType = nodebase.NormalizeValueType(config.Rules[i].ValueType)
 		config.Rules[i].Value2Type = nodebase.NormalizeValueType(config.Rules[i].Value2Type)
 	}

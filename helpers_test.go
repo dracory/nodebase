@@ -624,3 +624,18 @@ func TestPassThroughAndBase(t *testing.T) {
 		t.Fatal("empty id/type should fail validation")
 	}
 }
+
+// TestValueTypeAndPropertyScopeVocabularies keeps the overlapping msg
+// vocabularies distinct: typed-input msg canonicalizes to message, while
+// a property-scope msg names the message object itself and stays msg.
+func TestValueTypeAndPropertyScopeVocabularies(t *testing.T) {
+	if got := NormalizeValueType("msg"); got != ValueTypeMessage {
+		t.Fatalf("typed-input msg should canonicalize to %q, got %q", ValueTypeMessage, got)
+	}
+	if got := NormalizePropertyScope(PropertyScopeMessage); got != PropertyScopeMessage {
+		t.Fatalf("property-scope msg should stay %q, got %q", PropertyScopeMessage, got)
+	}
+	if got := NormalizePropertyScope(ValueTypeMessage); got != PropertyScopeMessage {
+		t.Fatalf("transient property-scope message should normalize to %q, got %q", PropertyScopeMessage, got)
+	}
+}

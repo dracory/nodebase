@@ -90,6 +90,17 @@ func TestTemplateSchemaCodeEditor(t *testing.T) {
 		}
 	}
 
+	fieldType := props["fieldType"].(map[string]any)
+	fieldTypeEnum, _ := fieldType["enum"].([]string)
+	if len(fieldTypeEnum) == 0 || fieldTypeEnum[0] != "msg" {
+		t.Fatalf("fieldType property scope enum should start with msg, got %#v", fieldTypeEnum)
+	}
+	for _, scope := range fieldTypeEnum {
+		if scope == "message" {
+			t.Fatalf("fieldType property scopes must not use typed-input message: %#v", fieldTypeEnum)
+		}
+	}
+
 	editorFormat := props["editorFormat"].(map[string]any)
 	if editorFormat["default"] != "handlebars" {
 		t.Fatalf("highlighting default should be handlebars/mustache, got %#v", editorFormat["default"])
