@@ -51,7 +51,7 @@ func Descriptor() nodebase.NodeDescriptor {
 		Type:        Type,
 		Name:        "Schedule",
 		Description: "Fires messages on an RFC 5545 RRULE recurrence schedule",
-		Icon:        "calendar-clock",
+		Icon:        "calendar",
 		Category:    "Triggers",
 		Set:         "core",
 		Schema:      schema,

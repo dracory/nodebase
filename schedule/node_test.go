@@ -126,6 +126,9 @@ func TestScheduleValidateRejectsInvalidConfiguration(t *testing.T) {
 		{"invalid rrule", &ScheduleConfig{RRule: "FREQ=NOPE", PayloadType: nodebase.ValueTypeString}},
 		{"invalid timezone", &ScheduleConfig{RRule: "FREQ=DAILY", Timezone: "Not/AZone", PayloadType: nodebase.ValueTypeString}},
 		{"invalid payload type", &ScheduleConfig{RRule: "FREQ=DAILY", PayloadType: "jsonata"}},
+		{"invalid json payload", &ScheduleConfig{RRule: "FREQ=DAILY", PayloadType: nodebase.ValueTypeJSON, Payload: "{"}},
+		{"invalid number payload", &ScheduleConfig{RRule: "FREQ=DAILY", PayloadType: nodebase.ValueTypeNumber, Payload: "not-a-number"}},
+		{"invalid boolean payload", &ScheduleConfig{RRule: "FREQ=DAILY", PayloadType: nodebase.ValueTypeBoolean, Payload: "sometimes"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -251,6 +254,17 @@ func TestScheduleExhaustedAndNotStartedRulesAreDormant(t *testing.T) {
 	if err := node.Activate(context.Background()); err != nil {
 		t.Fatalf("exhausted Activate() error = %v", err)
 	}
+	state := host.states["wf/n"].(*scheduleState)
+	state.mu.Lock()
+	exhaustedTimer := state.timer
+	state.mu.Unlock()
+	if exhaustedTimer != nil {
+		t.Fatal("exhausted rule left a pending timer")
+	}
+	time.Sleep(100 * time.Millisecond)
+	if got := host.emittedCount(); got != 0 {
+		t.Fatalf("exhausted emitted count = %d, want 0", got)
+	}
 	node.Stop()
 
 	future := validConfig()
@@ -260,6 +274,13 @@ func TestScheduleExhaustedAndNotStartedRulesAreDormant(t *testing.T) {
 	if err := node.Activate(context.Background()); err != nil {
 		t.Fatalf("future Activate() error = %v", err)
 	}
+	state = host.states["wf/n"].(*scheduleState)
+	state.mu.Lock()
+	futureTimer := state.timer
+	state.mu.Unlock()
+	if futureTimer == nil {
+		t.Fatal("not-yet-started rule did not arm its single future timer")
+	}
 	time.Sleep(100 * time.Millisecond)
 	if got := host.emittedCount(); got != 0 {
 		t.Fatalf("not-yet-started emitted count = %d, want 0", got)
@@ -268,7 +289,7 @@ func TestScheduleExhaustedAndNotStartedRulesAreDormant(t *testing.T) {
 
 func TestScheduleDescriptorSchemaAndEmbeddedEditorHelp(t *testing.T) {
 	descriptor := Descriptor()
-	if descriptor.Type != "schedule" || descriptor.Category != "Triggers" || descriptor.Name != "Schedule" {
+	if descriptor.Type != "schedule" || descriptor.Category != "Triggers" || descriptor.Name != "Schedule" || descriptor.Icon != "calendar" {
 		t.Fatalf("unexpected descriptor: %#v", descriptor)
 	}
 	properties, ok := descriptor.Schema["properties"].(map[string]any)
@@ -281,7 +302,7 @@ func TestScheduleDescriptorSchemaAndEmbeddedEditorHelp(t *testing.T) {
 		}
 	}
 	help := EditorHTML()
-	for _, want := range []string{"RRULE:FREQ=DAILY", "in-memory", "Exactly-at-start occurrences are exclusive"} {
+	for _, want := range []string{"RRULE:FREQ=DAILY", "BYDAY=MO,TU,WE,TH,FR", "invalid values are deployment errors", "in-memory", "Exactly-at-start occurrences are exclusive"} {
 		if !strings.Contains(help, want) {
 			t.Fatalf("embedded editor help does not contain %q", want)
 		}
