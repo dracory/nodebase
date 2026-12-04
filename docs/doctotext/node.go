@@ -51,10 +51,10 @@ func init() {
 }
 
 // schema is the JSON schema the editor serves for the docToText node.
-var schema = map[string]interface{}{
+var schema = map[string]any{
 	"type": "object",
-	"properties": map[string]interface{}{
-		"format": map[string]interface{}{
+	"properties": map[string]any{
+		"format": map[string]any{
 			"type":        "string",
 			"title":       "Format",
 			"enum":        []string{"auto", "pdf", "docx", "odt", "pptx", "txt"},
