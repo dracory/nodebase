@@ -6,10 +6,11 @@ import (
 	"github.com/dracory/nodebase"
 )
 
-// TestPortedTypesRegistered asserts the nine types ported from the
+// TestPortedTypesRegistered asserts the types ported from the
 // retired flowdashboard/nodepacks packs (cutover P3) resolve from the
 // registry with a factory, palette metadata, schema and editor HTML —
-// everything the nodeadmin palette serves.
+// everything the nodeadmin palette serves. pdf/docToText live in the
+// opt-in pdfs/docs packs and are covered by their own pack tests.
 // TestAITypesRegistered asserts the ai-* nodes resolve from the
 // registry with a factory, palette metadata, schema and editor HTML.
 func TestAITypesRegistered(t *testing.T) {
@@ -37,7 +38,7 @@ func TestPortedTypesRegistered(t *testing.T) {
 	for _, typeID := range []string{
 		"uiText", "uiGauge", "uiChart", "uiNotification",
 		"uiButton", "uiTextInput", "uiForm",
-		"pdf", "docToText", "compress", "hash", "notify", "wait",
+		"compress", "hash", "notify", "wait",
 	} {
 		reg, ok := nodebase.RegisteredNode(typeID)
 		if !ok {
