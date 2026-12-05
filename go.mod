@@ -3,6 +3,7 @@ module github.com/dracory/nodebase
 go 1.27.0
 
 require (
+	github.com/carlos7ags/folio v0.11.0
 	github.com/cbroglie/mustache v1.4.2
 	github.com/coder/websocket v1.8.15
 	github.com/dop251/goja v0.0.0-20261203221755-2444fb574d84
@@ -66,6 +67,7 @@ require (
 	go.opentelemetry.io/otel/metric v1.48.0 // indirect
 	go.opentelemetry.io/otel/trace v1.48.0 // indirect
 	golang.org/x/exp v0.0.0-20261201173642-769317750722 // indirect
+	golang.org/x/image v0.47.0 // indirect
 	golang.org/x/oauth2 v0.38.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect

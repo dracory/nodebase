@@ -51,8 +51,30 @@ debug/
   schema.json   // optional, if not inline in node.go
 ```
 
-Add a node = add a folder; remove a node = remove a folder. Shared
-helpers live at the package root or in `internal/`.
+Add a core node = add a folder and blank-import it from `builtin`;
+remove a node = remove the folder and its import. Shared helpers live at
+the package root or in `internal/`. Node families with heavy or otherwise
+specialized dependencies are exceptions: they live in opt-in packs so
+consumers only compile those dependencies when they import the pack.
+
+## Built-in and opt-in packs
+
+`builtin/` aggregates the core node folders. Importing it registers the
+default node set. Heavy dependency families live outside `builtin` in
+pack folders:
+
+```go
+import (
+	_ "github.com/dracory/nodebase/docs" // document text extraction nodes
+	_ "github.com/dracory/nodebase/pdfs" // PDF generation/manipulation nodes
+)
+```
+
+Future PDF-generation and PDF-manipulation nodes belong under `pdfs/`;
+document-extraction nodes that need a PDF parsing library belong under
+`docs/`. Never add them as top-level folders imported by `builtin` —
+that would make every consumer pay the PDF dependency weight whether the
+feature is used or not.
 
 ## Writing a pack
 

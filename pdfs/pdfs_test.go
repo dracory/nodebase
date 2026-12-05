@@ -6,15 +6,17 @@ import (
 	"github.com/dracory/nodebase"
 )
 
-// TestPDFTypeRegistered proves the pdf node folder is included in the
-// pdfs blank-import aggregation, not merely self-registered when its own
-// package tests run — and that it is absent from the builtin set.
-func TestPDFTypeRegistered(t *testing.T) {
-	reg, ok := nodebase.RegisteredNode("pdf")
-	if !ok {
-		t.Fatal("pdf not registered through pdfs aggregation")
-	}
-	if reg.Factory == nil || reg.Descriptor.Schema == nil || reg.Descriptor.EditorHTML == "" {
-		t.Fatalf("pdf registration incomplete: %+v", reg)
+// TestPDFTypesRegistered proves the PDF node folders are included in the
+// pdfs blank-import aggregation, not merely self-registered when their own
+// package tests run.
+func TestPDFTypesRegistered(t *testing.T) {
+	for _, typeID := range []string{"pdf", "pdf-html"} {
+		reg, ok := nodebase.RegisteredNode(typeID)
+		if !ok {
+			t.Fatalf("%s not registered through pdfs aggregation", typeID)
+		}
+		if reg.Factory == nil || reg.Descriptor.Schema == nil || reg.Descriptor.EditorHTML == "" {
+			t.Fatalf("%s registration incomplete: %+v", typeID, reg)
+		}
 	}
 }
