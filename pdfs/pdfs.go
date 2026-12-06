@@ -13,4 +13,6 @@ package pdfs
 import (
 	_ "github.com/dracory/nodebase/pdfs/pdf"
 	_ "github.com/dracory/nodebase/pdfs/pdfhtml"
+	_ "github.com/dracory/nodebase/pdfs/pdfinfo"
+	_ "github.com/dracory/nodebase/pdfs/pdfvalidate"
 )
