@@ -21,6 +21,10 @@
 // outside the input document are errors rather than being clipped or
 // skipped. A valid selection that resolves to no pages (for example "even"
 // in a one-page document) is also an error.
+//
+// Like the existing filein/html/db expander nodes, extraction state is held
+// on the executor instance between Execute and Expand. The host must expand
+// that instance before reusing or replacing it for another input message.
 package pdfsplit
 
 import (

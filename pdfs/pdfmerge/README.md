@@ -34,14 +34,14 @@ Output metadata is stamped with `pdfio.StampPDFFile`:
 
 The `pdf` summary reports the number of merged inputs and, where available, the merged page count. The suggested file name is the deterministic default `merged.pdf`.
 
-Missing input, non-array input, empty arrays, corrupt or non-PDF items, oversized items, and invalid node configuration are node errors. Per-item validation errors identify the failing index (for example `payload[1]`).
+Missing input, non-array input, empty arrays, corrupt, encrypted-inaccessible or non-PDF items, oversized items, and invalid node configuration are node errors. Per-item validation and merge failures identify the failing zero-based input index (for example `payload[1]`).
 
 ## Configuration
 
 | Field | Type | Default | Description |
 | --- | --- | --- | --- |
 | `property` | `string` | `payload` | Input Property — Message property containing an ordered array of PDF binary items (`payload`, `payload.*` or `msg.*`). |
-| `maxBytes` | `integer` | `26214400` | Max Input Bytes Per Item — Maximum accepted size in bytes per input item. Defaults to 25 MiB. |
+| `maxBytes` | `integer` | `26214400` | Max Input Bytes Per Item — Maximum accepted size in bytes per input item. Zero selects the 25 MiB default; negative values are invalid. |
 
 ## Implementation
 

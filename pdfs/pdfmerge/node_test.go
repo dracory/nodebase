@@ -3,6 +3,7 @@ package pdfmerge
 import (
 	"bytes"
 	"context"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +12,8 @@ import (
 	nodestore "github.com/dracory/nodestore"
 	"github.com/jung-kurt/gofpdf/v2"
 	pdfreader "github.com/ledongthuc/pdf"
+	"github.com/pdfcpu/pdfcpu/pkg/api"
+	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu/model"
 )
 
 func newNode(cfg *Config) *Node {
@@ -196,6 +199,53 @@ func TestMergeCorruptInputRejected(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "pdf-merge") {
 		t.Fatalf("error = %v, want pdf-merge prefix", err)
+	}
+	if !strings.Contains(err.Error(), "payload[1]") {
+		t.Fatalf("error = %v, want failing input index payload[1]", err)
+	}
+}
+
+func encryptedPDF(t *testing.T, raw []byte) []byte {
+	t.Helper()
+	conf := model.NewAESConfiguration("user-secret", "owner-secret", 256)
+	conf.Offline = true
+	conf.CheckFileNameExt = false
+	var buf bytes.Buffer
+	if err := api.Encrypt(context.Background(), bytes.NewReader(raw), &buf, conf); err != nil {
+		t.Fatalf("encrypt PDF fixture: %v", err)
+	}
+	if buf.Len() == 0 {
+		t.Fatal("encrypted PDF fixture is empty")
+	}
+	return buf.Bytes()
+}
+
+func TestMergeEncryptedInaccessibleInputRejectedWithIndex(t *testing.T) {
+	valid := markerPDF(t, "MARKERALPHA")
+	encrypted := encryptedPDF(t, markerPDF(t, "MARKERBRAVO"))
+
+	n := newNode(&Config{Property: "payload", MaxBytes: pdfio.DefaultMaxBytes})
+	_, err := execute(t, n, []any{valid, encrypted})
+	if err == nil {
+		t.Fatal("encrypted input should produce a node error")
+	}
+	if !strings.Contains(err.Error(), "payload[1]") {
+		t.Fatalf("error = %v, want failing input index payload[1]", err)
+	}
+}
+
+func TestMergeContextCancellationPropagates(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	valid := markerPDF(t, "MARKERALPHA")
+	n := newNode(&Config{Property: "payload", MaxBytes: pdfio.DefaultMaxBytes})
+	_, err := n.Execute(ctx, nodestore.NewMessage().SetPayload([]any{valid}))
+	if err == nil {
+		t.Fatal("cancelled context should produce a node error")
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("error = %v (%T), want errors.Is context.Canceled", err, err)
 	}
 }
 

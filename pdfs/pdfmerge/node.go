@@ -9,6 +9,8 @@ import (
 	_ "embed"
 	"fmt"
 	"io"
+	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/dracory/nodebase"
@@ -73,8 +75,8 @@ var schema = map[string]any{
 			"type":        "integer",
 			"title":       "Max Input Bytes Per Item",
 			"default":     pdfio.DefaultMaxBytes,
-			"minimum":     1,
-			"description": "Maximum accepted size in bytes per input item. Defaults to 25 MiB.",
+			"minimum":     0,
+			"description": "Maximum accepted size in bytes per input item. Zero selects the 25 MiB default; negative values are invalid.",
 		},
 	},
 }
@@ -83,7 +85,8 @@ var schema = map[string]any{
 type Config struct {
 	// Property is the message property containing the ordered array of PDF items.
 	Property string `json:"property"`
-	// MaxBytes bounds the accepted input size in bytes per item.
+	// MaxBytes bounds the accepted input size in bytes per item. Zero means
+	// the shared pdfio default; negative values are invalid.
 	MaxBytes int `json:"maxBytes"`
 }
 
@@ -159,7 +162,7 @@ func (n *Node) Execute(ctx context.Context, in nodestore.MessageInterface) (node
 
 	var buf bytes.Buffer
 	if err := api.MergeRaw(ctx, readers, &buf, false, pdfio.Configuration()); err != nil {
-		return nil, fmt.Errorf("pdf-merge: merge failed: %w", err)
+		return nil, mergeError(err, n.cfg.Property)
 	}
 	merged := buf.Bytes()
 	if len(merged) == 0 {
@@ -183,6 +186,20 @@ func (n *Node) Execute(ctx context.Context, in nodestore.MessageInterface) (node
 	in.SetMetadata(metadata)
 
 	return in, nil
+}
+
+var mergeSourcePattern = regexp.MustCompile(`merge source ([0-9]+):`)
+
+// mergeError preserves pdfcpu's wrapped failure while translating its
+// zero-based merge-source label into the node's message-property index.
+func mergeError(err error, property string) error {
+	matches := mergeSourcePattern.FindStringSubmatch(err.Error())
+	if len(matches) == 2 {
+		if index, convErr := strconv.Atoi(matches[1]); convErr == nil {
+			return fmt.Errorf("pdf-merge: input %s[%d] merge failed: %w", property, index, err)
+		}
+	}
+	return fmt.Errorf("pdf-merge: merge failed: %w", err)
 }
 
 // arrayItems normalizes the supported ordered-array input forms
