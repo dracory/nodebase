@@ -73,7 +73,7 @@ func init() {
 // schema is the JSON schema the editor serves for the pdf-protect node.
 var schema = map[string]any{
 	"type":        "object",
-	"description": "Encrypts or decrypts PDF bytes in memory using AES-256. Passwords are credential-backed, never emitted in output metadata, and never included in errors. Encryption uses the user password as the owner password when no separate owner password is configured.",
+	"description": "Encrypts or decrypts PDF bytes in memory using AES-256 and grants all PDF permissions on encrypted output. Passwords are credential-backed, never emitted in output metadata, and never included in errors. Encryption uses the user password as the owner password when no separate owner password is configured.",
 	"properties": map[string]any{
 		"operation": map[string]any{
 			"type":        "string",

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"math"
 	"regexp"
 	"strings"
 	"testing"
@@ -231,7 +232,11 @@ func TestWatermarkInvalidConfig(t *testing.T) {
 		{"bad pages", func(c *Config) { c.Pages = "bogus" }, "invalid page selection"},
 		{"bad position", func(c *Config) { c.Position = "middle" }, "position must be"},
 		{"bad rotation", func(c *Config) { c.Rotation = 181 }, "rotation must be"},
+		{"NaN rotation", func(c *Config) { c.Rotation = math.NaN() }, "rotation must be"},
+		{"infinite rotation", func(c *Config) { c.Rotation = math.Inf(1) }, "rotation must be"},
 		{"bad opacity", func(c *Config) { c.Opacity = 1.1 }, "opacity must be"},
+		{"NaN opacity", func(c *Config) { c.Opacity = math.NaN() }, "opacity must be"},
+		{"infinite opacity", func(c *Config) { c.Opacity = math.Inf(-1) }, "opacity must be"},
 		{"zero opacity", func(c *Config) { c.Opacity = 0 }, "opacity must be"},
 		{"bad font size", func(c *Config) { c.FontSize = 201 }, "fontSize must be"},
 		{"zero font size", func(c *Config) { c.FontSize = 0 }, "fontSize must be"},

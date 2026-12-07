@@ -9,6 +9,7 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 
@@ -236,11 +237,11 @@ func validateConfig(c *Config) error {
 	if !positions[c.Position] {
 		return fmt.Errorf("pdf-watermark: position must be one of tl, tc, tr, l, c, r, bl, bc, br")
 	}
-	if c.Rotation < -180 || c.Rotation > 180 {
-		return fmt.Errorf("pdf-watermark: rotation must be between -180 and 180 degrees")
+	if math.IsNaN(c.Rotation) || math.IsInf(c.Rotation, 0) || c.Rotation < -180 || c.Rotation > 180 {
+		return fmt.Errorf("pdf-watermark: rotation must be a finite value between -180 and 180 degrees")
 	}
-	if c.Opacity <= 0 || c.Opacity > 1 {
-		return fmt.Errorf("pdf-watermark: opacity must be greater than 0 and at most 1")
+	if math.IsNaN(c.Opacity) || math.IsInf(c.Opacity, 0) || c.Opacity <= 0 || c.Opacity > 1 {
+		return fmt.Errorf("pdf-watermark: opacity must be a finite value greater than 0 and at most 1")
 	}
 	if c.FontSize < 1 || c.FontSize > 200 {
 		return fmt.Errorf("pdf-watermark: fontSize must be between 1 and 200")
@@ -276,7 +277,7 @@ func (n *Node) Execute(ctx context.Context, in nodestore.MessageInterface) (node
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return nil, err
 		}
-		return nil, fmt.Errorf("pdf-watermark: invalid watermark configuration")
+		return nil, fmt.Errorf("pdf-watermark: invalid watermark configuration: %w", err)
 	}
 
 	var buf bytes.Buffer
