@@ -85,10 +85,11 @@ func StampPDFFile(in nodestore.MessageInterface, suggestedName string, content [
 	in.SetMetadata(metadata)
 }
 
-// Configuration returns an offline pdfcpu configuration with file-name
-// extension checks disabled for in-memory byte input.
+// Configuration returns a stateless offline pdfcpu configuration with file-name
+// extension checks disabled for in-memory byte input. It does not read or
+// initialize host user configuration state.
 func Configuration() *model.Configuration {
-	conf := model.NewDefaultConfiguration()
+	conf := model.NewStatelessConfiguration()
 	conf.Offline = true
 	conf.CheckFileNameExt = false
 	return conf

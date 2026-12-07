@@ -67,10 +67,13 @@ func TestValidationMode(t *testing.T) {
 	}
 }
 
-func TestConfigurationIsOffline(t *testing.T) {
+func TestConfigurationIsStatelessOffline(t *testing.T) {
 	conf := Configuration()
 	if conf == nil || !conf.Offline || conf.CheckFileNameExt {
 		t.Fatalf("configuration wrong: %+v", conf)
+	}
+	if dir, available := conf.TrustedCertificateStore(); available || dir != "" {
+		t.Fatalf("configuration uses host certificate resources %q (available %v), want stateless", dir, available)
 	}
 }
 

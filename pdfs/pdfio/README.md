@@ -10,7 +10,7 @@ Shared input and metadata helpers for the opt-in `pdfs` pack.
 
 ## pdfcpu configuration
 
-`Configuration` returns an offline pdfcpu configuration suitable for in-memory bytes. `ValidationMode` maps the node-facing `strict`/`relaxed` strings to pdfcpu validation modes.
+`Configuration` returns a stateless offline pdfcpu configuration suitable for in-memory bytes. It uses `model.NewStatelessConfiguration()`, so these strictly in-memory nodes do not read or initialize host user configuration state. `ValidationMode` maps the node-facing `strict`/`relaxed` strings to pdfcpu validation modes.
 
 ## Output metadata
 
