@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"context"
 	_ "embed"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -168,6 +169,9 @@ func (n *Node) Execute(ctx context.Context, in nodestore.MessageInterface) (node
 		"pageCount":  0,
 	}
 	if readErr != nil {
+		if isContextError(readErr) {
+			return nil, fmt.Errorf("pdf-validate: %w", readErr)
+		}
 		result["errors"] = []string{readErr.Error()}
 		in.SetPayload(result)
 		return in, nil
@@ -180,6 +184,9 @@ func (n *Node) Execute(ctx context.Context, in nodestore.MessageInterface) (node
 	}
 	result["warnings"] = noticeStrings(report.Notices())
 	if validateErr != nil {
+		if isContextError(validateErr) {
+			return nil, fmt.Errorf("pdf-validate: %w", validateErr)
+		}
 		result["errors"] = []string{validateErr.Error()}
 	} else {
 		result["valid"] = true
@@ -187,6 +194,10 @@ func (n *Node) Execute(ctx context.Context, in nodestore.MessageInterface) (node
 
 	in.SetPayload(result)
 	return in, nil
+}
+
+func isContextError(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
 }
 
 func noticeStrings(notices []model.ValidationNotice) []string {

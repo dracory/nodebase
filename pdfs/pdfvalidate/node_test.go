@@ -3,8 +3,10 @@ package pdfvalidate
 import (
 	"bytes"
 	"context"
+	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/dracory/nodebase/pdfs/pdfio"
 	nodestore "github.com/dracory/nodestore"
@@ -26,6 +28,7 @@ func validPDF(t *testing.T) []byte {
 	doc.AddPage()
 	doc.SetFont("Helvetica", "", 12)
 	doc.SetTitle("Validate Fixture", true)
+	doc.SetCreationDate(time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC))
 	doc.Cell(0, 10, "validate me")
 	var buf bytes.Buffer
 	if err := doc.Output(&buf); err != nil {
@@ -94,6 +97,64 @@ func TestValidateCorruptPDFReportsInvalid(t *testing.T) {
 	}
 	if errors := stringList(t, result["errors"]); len(errors) == 0 {
 		t.Fatalf("errors empty for corrupt PDF: %v", result)
+	}
+}
+
+func TestValidateTruncatedPDFReportsInvalid(t *testing.T) {
+	raw := validPDF(t)
+	truncated := raw[:len(raw)/2]
+	n := newNode(&Config{Property: "payload", MaxBytes: pdfio.DefaultMaxBytes, Mode: "strict"})
+	out, err := execute(t, n, truncated)
+	if err != nil {
+		t.Fatalf("truncated PDF should produce a result, got node error: %v", err)
+	}
+	result := resultMap(t, out)
+	if result["valid"] != false {
+		t.Fatalf("valid = %v, want false for truncated PDF; result=%v", result["valid"], result)
+	}
+	if errs := stringList(t, result["errors"]); len(errs) == 0 {
+		t.Fatalf("errors empty for truncated PDF: %v", result)
+	}
+}
+
+func TestValidateStrictRelaxedDivergenceOnInvalidInfoDate(t *testing.T) {
+	raw := validPDF(t)
+	validDate := []byte("/CreationDate (D:20000101000000)")
+	invalidDate := []byte("/CreationDate (D:99999999999999)")
+	if !bytes.Contains(raw, validDate) {
+		t.Fatal("generated fixture does not contain the fixed creation date")
+	}
+	raw = bytes.Replace(raw, validDate, invalidDate, 1)
+
+	strictOut, err := execute(t, newNode(&Config{Property: "payload", MaxBytes: pdfio.DefaultMaxBytes, Mode: "strict"}), raw)
+	if err != nil {
+		t.Fatalf("strict validation should produce a result, got node error: %v", err)
+	}
+	strictResult := resultMap(t, strictOut)
+	if strictResult["valid"] != false {
+		t.Fatalf("strict valid = %v, want false for invalid info date; result=%v", strictResult["valid"], strictResult)
+	}
+
+	relaxedOut, err := execute(t, newNode(&Config{Property: "payload", MaxBytes: pdfio.DefaultMaxBytes, Mode: "relaxed"}), raw)
+	if err != nil {
+		t.Fatalf("relaxed validation should produce a result, got node error: %v", err)
+	}
+	relaxedResult := resultMap(t, relaxedOut)
+	if relaxedResult["valid"] != true {
+		t.Fatalf("relaxed valid = %v, want true for repairable invalid info date; result=%v", relaxedResult["valid"], relaxedResult)
+	}
+}
+
+func TestValidateCanceledContextIsNodeError(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	n := newNode(&Config{Property: "payload", MaxBytes: pdfio.DefaultMaxBytes, Mode: "relaxed"})
+	out, err := n.Execute(ctx, nodestore.NewMessage().SetPayload(validPDF(t)))
+	if err == nil {
+		t.Fatalf("canceled context should return a node error, got output payload %v", out.GetPayload())
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("error = %v, want context.Canceled", err)
 	}
 }
 
