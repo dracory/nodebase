@@ -16,6 +16,8 @@ import (
 	_ "github.com/dracory/nodebase/pdfs/pdfhtml"
 	_ "github.com/dracory/nodebase/pdfs/pdfinfo"
 	_ "github.com/dracory/nodebase/pdfs/pdfmerge"
+	_ "github.com/dracory/nodebase/pdfs/pdfprotect"
 	_ "github.com/dracory/nodebase/pdfs/pdfsplit"
 	_ "github.com/dracory/nodebase/pdfs/pdfvalidate"
+	_ "github.com/dracory/nodebase/pdfs/pdfwatermark"
 )
