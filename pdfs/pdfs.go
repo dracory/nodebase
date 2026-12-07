@@ -14,5 +14,7 @@ import (
 	_ "github.com/dracory/nodebase/pdfs/pdf"
 	_ "github.com/dracory/nodebase/pdfs/pdfhtml"
 	_ "github.com/dracory/nodebase/pdfs/pdfinfo"
+	_ "github.com/dracory/nodebase/pdfs/pdfmerge"
+	_ "github.com/dracory/nodebase/pdfs/pdfsplit"
 	_ "github.com/dracory/nodebase/pdfs/pdfvalidate"
 )
