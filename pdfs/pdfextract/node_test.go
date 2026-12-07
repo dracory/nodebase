@@ -2,20 +2,25 @@ package pdfextract
 
 import (
 	"bytes"
+	"compress/zlib"
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"errors"
 	"fmt"
 	"image"
 	"image/color"
 	"image/png"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/dracory/nodebase"
+	joinnode "github.com/dracory/nodebase/join"
 	"github.com/dracory/nodebase/pdfs/pdfio"
 	nodestore "github.com/dracory/nodestore"
 	"github.com/jung-kurt/gofpdf/v2"
@@ -104,6 +109,50 @@ func plainPDF(t *testing.T) []byte {
 		t.Fatalf("generate plain PDF fixture: %v", err)
 	}
 	return buf.Bytes()
+}
+
+func compressedCommentPDF(t *testing.T, decodedSize int) []byte {
+	t.Helper()
+	pattern := []byte("% structural padding comment\n")
+	decoded := bytes.Repeat(pattern, decodedSize/len(pattern)+1)[:decodedSize]
+	decoded[decodedSize-1] = '\n'
+	var compressed bytes.Buffer
+	zw := zlib.NewWriter(&compressed)
+	if _, err := zw.Write(decoded); err != nil {
+		t.Fatalf("compress large content fixture: %v", err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("finish compressed content fixture: %v", err)
+	}
+
+	objects := map[int][]byte{
+		1: []byte("<< /Type /Catalog /Pages 2 0 R >>"),
+		2: []byte("<< /Type /Pages /Kids [3 0 R] /Count 1 >>"),
+		3: []byte("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 10 10] /Contents 4 0 R >>"),
+	}
+	var out bytes.Buffer
+	out.WriteString("%PDF-1.4\n%\xe2\xe3\xcf\xd3\n")
+	offsets := make([]int, 5)
+	for objectNumber := 1; objectNumber <= 4; objectNumber++ {
+		offsets[objectNumber] = out.Len()
+		fmt.Fprintf(&out, "%d 0 obj\n", objectNumber)
+		if objectNumber == 4 {
+			fmt.Fprintf(&out, "<< /Length %d /Filter /FlateDecode >>\nstream\n", compressed.Len())
+			out.Write(compressed.Bytes())
+			out.WriteString("\nendstream")
+		} else {
+			out.Write(objects[objectNumber])
+		}
+		out.WriteString("\nendobj\n")
+	}
+	xrefOffset := out.Len()
+	out.WriteString("xref\n0 5\n")
+	out.WriteString("0000000000 65535 f \n")
+	for objectNumber := 1; objectNumber <= 4; objectNumber++ {
+		fmt.Fprintf(&out, "%010d 00000 n \n", offsets[objectNumber])
+	}
+	fmt.Fprintf(&out, "trailer\n<< /Size 5 /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n", xrefOffset)
+	return out.Bytes()
 }
 
 func addMetadataStream(t *testing.T, ctx *model.Context, content string) *types.IndirectRef {
@@ -253,49 +302,57 @@ func TestRegisteredSchemaExposesExactOperationsAndDocumentCategory(t *testing.T)
 	}
 }
 
-func TestExtractionConfigurationCarriesFailPolicyAndTightResourceLimits(t *testing.T) {
-	conf := extractionConfiguration(1000, 200, 300)
-	if conf.UnsupportedResourcePolicy != model.UnsupportedResourceFail {
-		t.Fatalf("unsupported resource policy = %v, want fail", conf.UnsupportedResourcePolicy)
+func TestExtractionConfigurationsSeparateStructuralAndArtifactBudgets(t *testing.T) {
+	structural := structuralConfiguration(1000)
+	if structural.UnsupportedResourcePolicy != model.UnsupportedResourceFail {
+		t.Fatalf("structural unsupported resource policy = %v, want fail", structural.UnsupportedResourcePolicy)
 	}
-	if conf.Limits.MaxInputBytes != 1000 || conf.Limits.MaxDecodeBytes != 200 || conf.Limits.MaxImageBytes != 200 {
-		t.Fatalf("resource limits wrong: input=%d decode=%d image=%d", conf.Limits.MaxInputBytes, conf.Limits.MaxDecodeBytes, conf.Limits.MaxImageBytes)
-	}
-
-	conf = extractionConfiguration(1000, 200, 50)
-	if conf.Limits.MaxDecodeBytes != 50 || conf.Limits.MaxImageBytes != 50 {
-		t.Fatalf("remaining total budget did not tighten decode/image limits: %+v", conf.Limits)
+	defaults := model.DefaultResourceLimits()
+	if structural.Limits.MaxInputBytes != 1000 || structural.Limits.MaxDecodeBytes != defaults.MaxDecodeBytes || structural.Limits.MaxImageBytes != defaults.MaxImageBytes {
+		t.Fatalf("structural resource limits wrong: %+v", structural.Limits)
 	}
 
-	conf = extractionConfiguration(1000, 200, 0)
-	if conf.Limits.MaxDecodeBytes != 1 || conf.Limits.MaxImageBytes != 1 {
-		t.Fatalf("exhausted total budget should clamp to one rather than disable limits: %+v", conf.Limits)
+	artifact := artifactConfiguration(200, 300)
+	if artifact.UnsupportedResourcePolicy != model.UnsupportedResourceFail {
+		t.Fatalf("artifact unsupported resource policy = %v, want fail", artifact.UnsupportedResourcePolicy)
+	}
+	if artifact.Limits.MaxDecodeBytes != 200 || artifact.Limits.MaxImageBytes != 200 {
+		t.Fatalf("artifact resource limits wrong: %+v", artifact.Limits)
+	}
+
+	artifact = artifactConfiguration(200, 50)
+	if artifact.Limits.MaxDecodeBytes != 50 || artifact.Limits.MaxImageBytes != 50 {
+		t.Fatalf("remaining total budget did not tighten decode/image limits: %+v", artifact.Limits)
+	}
+
+	artifact = artifactConfiguration(200, 0)
+	if artifact.Limits.MaxDecodeBytes != 1 || artifact.Limits.MaxImageBytes != 1 {
+		t.Fatalf("exhausted total budget should clamp to one rather than disable limits: %+v", artifact.Limits)
 	}
 }
 
-func TestExecuteUsesTightExtractionConfiguration(t *testing.T) {
+func TestExecuteUsesTightArtifactConfiguration(t *testing.T) {
 	raw := imagePDF(t)
 	n := newNode(&Config{Operation: "images", MaxBytes: len(raw) + 1, MaxArtifactBytes: 1 << 20, MaxTotalBytes: 2 << 20})
 	type configCall struct {
-		maxInput     int
 		maxArtifact  int
 		remainingAll int
 	}
 	calls := []configCall{}
-	n.extractionConfig = func(maxInputBytes, maxArtifactBytes, remainingTotalBytes int) *model.Configuration {
-		calls = append(calls, configCall{maxInput: maxInputBytes, maxArtifact: maxArtifactBytes, remainingAll: remainingTotalBytes})
-		return extractionConfiguration(maxInputBytes, maxArtifactBytes, remainingTotalBytes)
+	n.artifactConfig = func(maxArtifactBytes, remainingTotalBytes int) *model.Configuration {
+		calls = append(calls, configCall{maxArtifact: maxArtifactBytes, remainingAll: remainingTotalBytes})
+		return artifactConfiguration(maxArtifactBytes, remainingTotalBytes)
 	}
 	outs := executeAndExpand(t, n, nodestore.NewMessage().SetPayload(raw))
 	if len(outs) != 2 {
 		t.Fatalf("image output count = %d, want 2", len(outs))
 	}
 	if len(calls) != 1 {
-		t.Fatalf("extraction configuration calls = %d, want 1: %+v", len(calls), calls)
+		t.Fatalf("artifact configuration calls = %d, want 1: %+v", len(calls), calls)
 	}
-	want := configCall{maxInput: len(raw) + 1, maxArtifact: 1 << 20, remainingAll: 2 << 20}
+	want := configCall{maxArtifact: 1 << 20, remainingAll: 2 << 20}
 	if calls[0] != want {
-		t.Fatalf("extraction configuration call = %+v, want %+v", calls[0], want)
+		t.Fatalf("artifact configuration call = %+v, want %+v", calls[0], want)
 	}
 }
 
@@ -303,19 +360,19 @@ func TestAttachmentExtractionTightensRemainingTotalBudgetPerCall(t *testing.T) {
 	raw, alphaBytes, _, _ := attachmentPDF(t)
 	n := newNode(&Config{Operation: "attachments", MaxBytes: len(raw) + 1, MaxArtifactBytes: 1000, MaxTotalBytes: 10000})
 	remainingByCall := []int{}
-	n.extractionConfig = func(maxInputBytes, maxArtifactBytes, remainingTotalBytes int) *model.Configuration {
+	n.artifactConfig = func(maxArtifactBytes, remainingTotalBytes int) *model.Configuration {
 		remainingByCall = append(remainingByCall, remainingTotalBytes)
-		return extractionConfiguration(maxInputBytes, maxArtifactBytes, remainingTotalBytes)
+		return artifactConfiguration(maxArtifactBytes, remainingTotalBytes)
 	}
 	outs := executeAndExpand(t, n, nodestore.NewMessage().SetPayload(raw))
 	if len(outs) != 2 {
 		t.Fatalf("attachment output count = %d, want 2", len(outs))
 	}
-	if len(remainingByCall) != 3 {
-		t.Fatalf("attachment configuration calls = %v, want initial plus two per-attachment calls", remainingByCall)
+	if len(remainingByCall) != 2 {
+		t.Fatalf("artifact configuration calls = %v, want two per-attachment calls", remainingByCall)
 	}
-	if remainingByCall[0] != 10000 || remainingByCall[1] != 10000 || remainingByCall[2] != 10000-len(alphaBytes) {
-		t.Fatalf("remaining total budgets = %v, want [10000 10000 %d]", remainingByCall, 10000-len(alphaBytes))
+	if remainingByCall[0] != 10000 || remainingByCall[1] != 10000-len(alphaBytes) {
+		t.Fatalf("remaining total budgets = %v, want [10000 %d]", remainingByCall, 10000-len(alphaBytes))
 	}
 }
 
@@ -456,6 +513,107 @@ func TestImagesExactBytesOrderingPartsAndMetadata(t *testing.T) {
 		if file["suggestedName"] != filename || file["contentType"] != "image/png" || file["size"] != len(expectedPayloads[i]) {
 			t.Fatalf("image %d file metadata wrong: %v", i, file)
 		}
+	}
+}
+
+// pdfExtractJoinFakeHost implements the nodebase.NodeHost state hook needed
+// by the real join node. It is intentionally local to this integration test
+// so the test exercises the production join implementation rather than a mock
+// of the split/join-compatible parts contract.
+type pdfExtractJoinFakeHost struct {
+	states map[string]interface{}
+}
+
+func newPDFExtractJoinFakeHost() *pdfExtractJoinFakeHost {
+	return &pdfExtractJoinFakeHost{states: map[string]interface{}{}}
+}
+
+func (h *pdfExtractJoinFakeHost) Emit(wf, nodeID string, p nodestore.MessageInterface, ports []string) error {
+	return nil
+}
+func (h *pdfExtractJoinFakeHost) EmitEvent(wf, nodeID, name, level, message string) {}
+func (h *pdfExtractJoinFakeHost) InjectMessage(wf, from string, p nodestore.MessageInterface) (string, chan nodestore.MessageInterface, error) {
+	return "", nil, nil
+}
+func (h *pdfExtractJoinFakeHost) ResolveResponse(id string, p nodestore.MessageInterface) error {
+	return nil
+}
+func (h *pdfExtractJoinFakeHost) DiscardPending(id string) {}
+func (h *pdfExtractJoinFakeHost) LookupNode(wf, nodeID string) (nodestore.NodeInterface, bool) {
+	return nil, false
+}
+func (h *pdfExtractJoinFakeHost) RunningFlow(wf string) (nodestore.WorkflowInterface, bool) {
+	return nil, false
+}
+func (h *pdfExtractJoinFakeHost) RunContext(wf string) context.Context { return context.Background() }
+func (h *pdfExtractJoinFakeHost) GetOrCreateNodeState(wf, nodeID string, f func() interface{}) interface{} {
+	key := wf + "/" + nodeID
+	if state, ok := h.states[key]; ok {
+		return state
+	}
+	state := f()
+	h.states[key] = state
+	return state
+}
+func (h *pdfExtractJoinFakeHost) ExecuteDownstream(ctx context.Context, wf, from string, w nodestore.WorkflowInterface, p nodestore.MessageInterface, ports []string) {
+}
+func (h *pdfExtractJoinFakeHost) NodeEnv(wf, nodeID, name string) (interface{}, bool) {
+	return nil, false
+}
+func (h *pdfExtractJoinFakeHost) ResolvedContextStore() nodebase.ContextStore { return nil }
+func (h *pdfExtractJoinFakeHost) LoadTLSConfig(wf, ref string) (*tls.Config, error) {
+	return nil, nil
+}
+func (h *pdfExtractJoinFakeHost) FileRootPath() string                  { return "" }
+func (h *pdfExtractJoinFakeHost) ExecAllowed() bool                     { return false }
+func (h *pdfExtractJoinFakeHost) SharedHTTPRouter() nodebase.HTTPRouter { return nil }
+func (h *pdfExtractJoinFakeHost) HTTPAuthFunc() func(r *http.Request) (string, bool) {
+	return nil
+}
+func (h *pdfExtractJoinFakeHost) QueueService() nodebase.QueueService { return nil }
+
+func TestImageArtifactsJoinAsOrderedArrayOutOfOrder(t *testing.T) {
+	raw := imagePDF(t)
+	red, blue := fixturePNGs(t)
+	outs := executeAndExpand(t, newNode(&Config{Operation: "images"}), nodestore.NewMessage().SetPayload(raw))
+	if len(outs) != 2 {
+		t.Fatalf("image output count = %d, want 2", len(outs))
+	}
+
+	host := newPDFExtractJoinFakeHost()
+	join := joinnode.NewJoinNode(nodestore.NewNode("j1", "join").SetWorkflowID("wf"), &joinnode.JoinConfig{}, host)
+
+	// Arrive out of order: the production join node must order by parts.index,
+	// not by artifact arrival order.
+	var joined nodestore.MessageInterface
+	for _, part := range []nodestore.MessageInterface{outs[1], outs[0]} {
+		out, err := join.Execute(context.Background(), part)
+		if err != nil {
+			t.Fatalf("join execute failed: %v", err)
+		}
+		if out != nil {
+			joined = out
+		}
+	}
+	if joined == nil {
+		t.Fatal("join did not complete the pdf-extract image sequence")
+	}
+
+	arr, ok := joined.GetPayload().([]interface{})
+	if !ok || len(arr) != 2 {
+		t.Fatalf("joined payload type/length = %T/%v, want []interface{} with 2 images", joined.GetPayload(), joined.GetPayload())
+	}
+	for i, want := range [][]byte{red, blue} {
+		got, ok := arr[i].([]byte)
+		if !ok {
+			t.Fatalf("joined item %d type = %T, want []byte", i, arr[i])
+		}
+		if !bytes.Equal(got, want) {
+			t.Fatalf("joined item %d bytes = %x, want exact artifact bytes %x", i, got, want)
+		}
+	}
+	if _, exists := joined.GetMetadata()["parts"]; exists {
+		t.Fatalf("completed join should pop the pdf-extract parts frame: %v", joined.GetMetadata()["parts"])
 	}
 }
 
@@ -735,6 +893,41 @@ func TestFilenameSanitizationAndCollisionResolution(t *testing.T) {
 		if got[i] != want[i] {
 			t.Fatalf("unique filename %d = %q, want %q (all=%v)", i, got[i], want[i], got)
 		}
+	}
+}
+
+func TestLargeStructuralContentDoesNotConsumeArtifactBudget(t *testing.T) {
+	raw := compressedCommentPDF(t, 30<<20)
+	if len(raw) >= 1<<20 {
+		t.Fatalf("compressed large-content fixture is %d bytes, want compact input below 1 MiB", len(raw))
+	}
+	probeConf := structuralConfiguration(len(raw) + 1)
+	probeConf.Cmd = model.EXTRACTIMAGES
+	probeConf.Limits.MaxDecodeBytes = 1 << 20
+	if _, err := api.ReadValidateAndOptimize(context.Background(), bytes.NewReader(raw), probeConf, nil); err == nil {
+		t.Fatal("control probe unexpectedly succeeded; fixture does not prove structural decoding independence")
+	}
+	for _, operation := range []string{"metadata", "images", "attachments"} {
+		t.Run(operation, func(t *testing.T) {
+			n := newNode(&Config{Operation: operation})
+			out, err := n.Execute(context.Background(), nodestore.NewMessage().SetPayload(raw))
+			if err != nil {
+				t.Fatalf("%s extraction with 30 MiB structural content failed: %v", operation, err)
+			}
+			if operation == "metadata" {
+				payload, ok := out.GetPayload().(map[string]any)
+				if !ok {
+					t.Fatalf("metadata payload type = %T, want map[string]any", out.GetPayload())
+				}
+				if payload["entryCount"] != 0 {
+					t.Fatalf("metadata entryCount = %v, want zero", payload["entryCount"])
+				}
+				return
+			}
+			if got := n.Expand(out); len(got) != 0 {
+				t.Fatalf("%s zero-artifact Expand emitted %d messages, want zero", operation, len(got))
+			}
+		})
 	}
 }
 

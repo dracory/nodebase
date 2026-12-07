@@ -31,6 +31,7 @@ import (
 	"github.com/pdfcpu/pdfcpu/pkg/api"
 	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu"
 	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu/model"
+	"github.com/pdfcpu/pdfcpu/pkg/pdfcpu/types"
 )
 
 //go:embed editor.html
@@ -211,12 +212,12 @@ type attachmentArtifact struct {
 // emit image/attachment artifacts as separate binary messages.
 type Node struct {
 	*nodebase.BaseNode
-	cfg              *Config
-	images           []imageArtifact
-	attachments      []attachmentArtifact
-	source           sourceSummary
-	groupID          string
-	extractionConfig func(maxInputBytes, maxArtifactBytes, remainingTotalBytes int) *model.Configuration
+	cfg            *Config
+	images         []imageArtifact
+	attachments    []attachmentArtifact
+	source         sourceSummary
+	groupID        string
+	artifactConfig func(maxArtifactBytes, remainingTotalBytes int) *model.Configuration
 }
 
 // NewNode creates a new pdf-extract node.
@@ -232,7 +233,7 @@ func NewNode(node nodestore.NodeInterface, cfg *Config) *Node {
 		*normalized = *cfg
 	}
 	normalizeConfig(normalized)
-	return &Node{BaseNode: nodebase.NewBaseNode(node), cfg: normalized, extractionConfig: extractionConfiguration}
+	return &Node{BaseNode: nodebase.NewBaseNode(node), cfg: normalized, artifactConfig: artifactConfiguration}
 }
 
 func normalizeConfig(c *Config) {
@@ -301,9 +302,23 @@ func extractionBaseConfiguration() *model.Configuration {
 	return conf
 }
 
-func extractionConfiguration(maxInputBytes, maxArtifactBytes, remainingTotalBytes int) *model.Configuration {
+// structuralConfiguration is used while reading, validating, and optimizing
+// the PDF object graph. Its decode and image limits deliberately remain
+// pdfcpu's finite defaults rather than the artifact-output budget: ordinary
+// page content and object streams are not extracted artifacts.
+func structuralConfiguration(maxInputBytes int) *model.Configuration {
 	conf := extractionBaseConfiguration()
 	conf.Limits.MaxInputBytes = positiveInt64Limit(maxInputBytes)
+	defaults := model.DefaultResourceLimits()
+	conf.Limits.MaxDecodeBytes = defaults.MaxDecodeBytes
+	conf.Limits.MaxImageBytes = defaults.MaxImageBytes
+	return conf
+}
+
+// artifactConfiguration is installed on an already validated context shortly
+// before decoding actual metadata, image, or attachment artifacts.
+func artifactConfiguration(maxArtifactBytes, remainingTotalBytes int) *model.Configuration {
+	conf := extractionBaseConfiguration()
 	decodeLimit := maxArtifactBytes
 	if remainingTotalBytes < decodeLimit {
 		decodeLimit = remainingTotalBytes
@@ -330,12 +345,42 @@ func positiveInt64Limit(limit int) int64 {
 	return int64(limit)
 }
 
-func (n *Node) newExtractionConfiguration(remainingTotalBytes int) *model.Configuration {
-	factory := n.extractionConfig
+func (n *Node) newArtifactConfiguration(remainingTotalBytes int) *model.Configuration {
+	factory := n.artifactConfig
 	if factory == nil {
-		factory = extractionConfiguration
+		factory = artifactConfiguration
 	}
-	return factory(n.cfg.MaxBytes, n.cfg.MaxArtifactBytes, remainingTotalBytes)
+	return factory(n.cfg.MaxArtifactBytes, remainingTotalBytes)
+}
+
+func useArtifactConfiguration(pdfCtx *model.Context, conf *model.Configuration) {
+	if pdfCtx == nil {
+		return
+	}
+	if pdfCtx.Configuration != nil {
+		conf.Cmd = pdfCtx.Cmd
+	}
+	pdfCtx.Configuration = conf
+	if pdfCtx.XRefTable != nil {
+		pdfCtx.XRefTable.Conf = conf
+	}
+}
+
+func extractionCommandMode(operation string) model.CommandMode {
+	switch operation {
+	case "images":
+		return model.EXTRACTIMAGES
+	case "attachments":
+		return model.EXTRACTATTACHMENTS
+	default:
+		return model.EXTRACTMETADATA
+	}
+}
+
+func readStructuralContext(ctx context.Context, raw []byte, operation string, maxInputBytes int) (*model.Context, error) {
+	conf := structuralConfiguration(maxInputBytes)
+	conf.Cmd = extractionCommandMode(operation)
+	return api.ReadValidateAndOptimize(ctx, bytes.NewReader(raw), conf, nil)
 }
 
 func isPDFCPUResourceLimitError(err error) bool {
@@ -376,14 +421,14 @@ func (n *Node) Execute(ctx context.Context, in nodestore.MessageInterface) (node
 	if err != nil {
 		return nil, fmt.Errorf("pdf-extract: %w", err)
 	}
-	conf := n.newExtractionConfiguration(n.cfg.MaxTotalBytes)
-	pageCount, err := api.PageCount(ctx, bytes.NewReader(raw), conf)
+	pdfCtx, err := readStructuralContext(ctx, raw, n.cfg.Operation, n.cfg.MaxBytes)
 	if err != nil {
 		if isPDFCPUResourceLimitError(err) {
-			return nil, fmt.Errorf("pdf-extract: PDF validation reached a pdfcpu resource limit while enforcing maxArtifactBytes %d and maxTotalBytes %d: %w", n.cfg.MaxArtifactBytes, n.cfg.MaxTotalBytes, err)
+			return nil, fmt.Errorf("pdf-extract: invalid or unreadable PDF: structural resource limit during validation/optimization: %w", err)
 		}
-		return nil, fmt.Errorf("pdf-extract: invalid or unreadable PDF while counting pages: %w", err)
+		return nil, fmt.Errorf("pdf-extract: invalid or unreadable PDF during validation: %w", err)
 	}
+	pageCount := pdfCtx.PageCount
 	if pageCount <= 0 {
 		return nil, fmt.Errorf("pdf-extract: input PDF has no pages")
 	}
@@ -392,13 +437,13 @@ func (n *Node) Execute(ctx context.Context, in nodestore.MessageInterface) (node
 	n.source = sourceSummary{ByteSize: len(raw), SHA256: hex.EncodeToString(digest[:]), PageCount: pageCount}
 	switch n.cfg.Operation {
 	case "metadata":
-		return n.executeMetadata(ctx, in, raw, conf)
+		return n.executeMetadata(ctx, in, pdfCtx)
 	case "images":
-		if err := n.executeImages(ctx, raw, pageCount, conf); err != nil {
+		if err := n.executeImages(ctx, pdfCtx, pageCount); err != nil {
 			return nil, err
 		}
 	case "attachments":
-		if err := n.executeAttachments(ctx, raw, conf); err != nil {
+		if err := n.executeAttachments(ctx, pdfCtx); err != nil {
 			return nil, err
 		}
 	}
@@ -412,19 +457,25 @@ func (n *Node) Execute(ctx context.Context, in nodestore.MessageInterface) (node
 	return prototype, nil
 }
 
-func (n *Node) executeMetadata(ctx context.Context, in nodestore.MessageInterface, raw []byte, conf *model.Configuration) (nodestore.MessageInterface, error) {
+func (n *Node) executeMetadata(ctx context.Context, in nodestore.MessageInterface, pdfCtx *model.Context) (nodestore.MessageInterface, error) {
+	useArtifactConfiguration(pdfCtx, n.newArtifactConfiguration(n.cfg.MaxTotalBytes))
+	metadataItems, err := pdfcpu.ExtractMetadata(ctx, pdfCtx)
+	if err != nil {
+		return nil, extractionFailure("metadata", n.cfg, err)
+	}
+
 	budget := byteBudget{artifactLimit: n.cfg.MaxArtifactBytes, totalLimit: n.cfg.MaxTotalBytes}
 	entries := []metadataEntry{}
-	err := api.ExtractMetadata(ctx, bytes.NewReader(raw), func(md pdfcpu.Metadata) error {
+	for _, md := range metadataItems {
 		if err := ctx.Err(); err != nil {
-			return err
+			return nil, fmt.Errorf("pdf-extract: metadata extraction failed: %w", err)
 		}
 		content, err := readArtifactBytes(md.Reader, n.cfg.MaxArtifactBytes, fmt.Sprintf("metadata stream object %d", md.ObjNr))
 		if err != nil {
-			return err
+			return nil, fmt.Errorf("pdf-extract: metadata extraction failed: %w", err)
 		}
 		if err := budget.consume(len(content), fmt.Sprintf("metadata stream object %d", md.ObjNr)); err != nil {
-			return err
+			return nil, fmt.Errorf("pdf-extract: metadata extraction failed: %w", err)
 		}
 		entries = append(entries, metadataEntry{
 			objectNumber:       md.ObjNr,
@@ -432,10 +483,6 @@ func (n *Node) executeMetadata(ctx context.Context, in nodestore.MessageInterfac
 			parentType:         md.ParentType,
 			content:            content,
 		})
-		return ctx.Err()
-	}, conf)
-	if err != nil {
-		return nil, extractionFailure("metadata", n.cfg, err)
 	}
 	sort.SliceStable(entries, func(i, j int) bool {
 		if entries[i].objectNumber != entries[j].objectNumber {
@@ -468,77 +515,103 @@ func (n *Node) executeMetadata(ctx context.Context, in nodestore.MessageInterfac
 	return in, nil
 }
 
-func (n *Node) executeImages(ctx context.Context, raw []byte, pageCount int, conf *model.Configuration) error {
+func (n *Node) executeImages(ctx context.Context, pdfCtx *model.Context, pageCount int) error {
 	selectedPages, err := n.imagePageSelection(pageCount)
 	if err != nil {
 		return err
 	}
-	imageStubs, err := api.Images(ctx, bytes.NewReader(raw), selectedPages, conf)
-	if err != nil {
-		return extractionFailure("image", n.cfg, err)
-	}
+	pageNumbers := sortedPageNumbers(selectedPages)
+
 	stubByObject := map[imageObjectKey]model.Image{}
-	for _, pageImages := range imageStubs {
+	for _, pageNumber := range pageNumbers {
+		pageImages, err := pdfcpu.ExtractPageImages(ctx, pdfCtx, pageNumber, true)
+		if err != nil {
+			return extractionFailure("image", n.cfg, err)
+		}
 		for objectNumber, stub := range pageImages {
 			stubByObject[imageObjectKey{pageNumber: stub.PageNr, objectNumber: objectNumber}] = stub
 		}
 	}
 
+	useArtifactConfiguration(pdfCtx, n.newArtifactConfiguration(n.cfg.MaxTotalBytes))
 	budget := byteBudget{artifactLimit: n.cfg.MaxArtifactBytes, totalLimit: n.cfg.MaxTotalBytes}
 	images := []imageArtifact{}
-	err = api.ExtractImages(ctx, bytes.NewReader(raw), selectedPages, func(img model.Image, _ bool, _ int) error {
+	for _, pageNumber := range pageNumbers {
 		if err := ctx.Err(); err != nil {
-			return err
+			return fmt.Errorf("pdf-extract: image extraction failed: %w", err)
 		}
-		content, err := readArtifactBytes(img.Reader, n.cfg.MaxArtifactBytes, fmt.Sprintf("image object %d on page %d", img.ObjNr, img.PageNr))
+		pageImages, err := pdfcpu.ExtractPageImages(ctx, pdfCtx, pageNumber, false)
 		if err != nil {
-			return err
+			return extractionFailure("image", n.cfg, err)
 		}
-		if err := budget.consume(len(content), fmt.Sprintf("image object %d on page %d", img.ObjNr, img.PageNr)); err != nil {
-			return err
-		}
-		format := strings.ToLower(strings.TrimSpace(img.FileType))
-		resourceName := img.Name
-		imageMask := img.IsImgMask
-		hasImageMask := img.HasImgMask
-		hasSoftMask := img.HasSMask
-		interpolate := img.Interpol
-		if stub, ok := stubByObject[imageObjectKey{pageNumber: img.PageNr, objectNumber: img.ObjNr}]; ok {
-			// The extraction callback intentionally focuses on rendered image
-			// bytes and does not preserve most dictionary flags. Stub listing uses
-			// the same pdfcpu object identity and supplies those flags without
-			// trusting unreliable dimensions.
-			if resourceName == "" {
-				resourceName = stub.Name
+		for _, objectNumber := range sortedImageObjectNumbers(pageImages) {
+			img := pageImages[objectNumber]
+			content, err := readArtifactBytes(img.Reader, n.cfg.MaxArtifactBytes, fmt.Sprintf("image object %d on page %d", img.ObjNr, img.PageNr))
+			if err != nil {
+				return fmt.Errorf("pdf-extract: image extraction failed: %w", err)
 			}
-			imageMask = stub.IsImgMask
-			hasImageMask = stub.HasImgMask
-			hasSoftMask = stub.HasSMask
-			interpolate = stub.Interpol
+			if err := budget.consume(len(content), fmt.Sprintf("image object %d on page %d", img.ObjNr, img.PageNr)); err != nil {
+				return fmt.Errorf("pdf-extract: image extraction failed: %w", err)
+			}
+			format := strings.ToLower(strings.TrimSpace(img.FileType))
+			resourceName := img.Name
+			imageMask := img.IsImgMask
+			hasImageMask := img.HasImgMask
+			hasSoftMask := img.HasSMask
+			interpolate := img.Interpol
+			if stub, ok := stubByObject[imageObjectKey{pageNumber: img.PageNr, objectNumber: img.ObjNr}]; ok {
+				// Full extraction intentionally focuses on rendered image bytes and
+				// does not preserve most dictionary flags. Stub extraction uses the
+				// same pdfcpu object identity and supplies those flags without
+				// trusting unreliable dimensions.
+				if resourceName == "" {
+					resourceName = stub.Name
+				}
+				imageMask = stub.IsImgMask
+				hasImageMask = stub.HasImgMask
+				hasSoftMask = stub.HasSMask
+				interpolate = stub.Interpol
+			}
+			images = append(images, imageArtifact{
+				content:       content,
+				contentType:   imageContentType(format),
+				pageNumber:    img.PageNr,
+				objectNumber:  img.ObjNr,
+				resourceName:  resourceName,
+				format:        format,
+				thumbnail:     img.Thumb,
+				imageMask:     imageMask,
+				hasImageMask:  hasImageMask,
+				hasSoftMask:   hasSoftMask,
+				interpolate:   interpolate,
+				originalIndex: len(images),
+			})
 		}
-		images = append(images, imageArtifact{
-			content:       content,
-			contentType:   imageContentType(format),
-			pageNumber:    img.PageNr,
-			objectNumber:  img.ObjNr,
-			resourceName:  resourceName,
-			format:        format,
-			thumbnail:     img.Thumb,
-			imageMask:     imageMask,
-			hasImageMask:  hasImageMask,
-			hasSoftMask:   hasSoftMask,
-			interpolate:   interpolate,
-			originalIndex: len(images),
-		})
-		return ctx.Err()
-	}, conf)
-	if err != nil {
-		return extractionFailure("image", n.cfg, err)
 	}
 	sortImageArtifacts(images)
 	assignImageFilenames(images)
 	n.images = images
 	return nil
+}
+
+func sortedPageNumbers(pages types.IntSet) []int {
+	out := make([]int, 0, len(pages))
+	for pageNumber, selected := range pages {
+		if selected {
+			out = append(out, pageNumber)
+		}
+	}
+	sort.Ints(out)
+	return out
+}
+
+func sortedImageObjectNumbers(images map[int]model.Image) []int {
+	out := make([]int, 0, len(images))
+	for objectNumber := range images {
+		out = append(out, objectNumber)
+	}
+	sort.Ints(out)
+	return out
 }
 
 func sortImageArtifacts(images []imageArtifact) {
@@ -553,14 +626,14 @@ func sortImageArtifacts(images []imageArtifact) {
 	})
 }
 
-func (n *Node) imagePageSelection(pageCount int) ([]string, error) {
-	if n.cfg.PageSelection == "" {
-		return nil, nil
+func (n *Node) imagePageSelection(pageCount int) (types.IntSet, error) {
+	var tokens []string
+	if n.cfg.PageSelection != "" {
+		if err := validateSelectionBounds(n.cfg.PageSelection, pageCount); err != nil {
+			return nil, fmt.Errorf("pdf-extract: invalid pageSelection: %w", err)
+		}
+		tokens = strings.Split(n.cfg.PageSelection, ",")
 	}
-	if err := validateSelectionBounds(n.cfg.PageSelection, pageCount); err != nil {
-		return nil, fmt.Errorf("pdf-extract: invalid pageSelection: %w", err)
-	}
-	tokens := strings.Split(n.cfg.PageSelection, ",")
 	pages, err := api.PagesForSelection(pageCount, tokens, true)
 	if err != nil {
 		return nil, fmt.Errorf("pdf-extract: invalid pageSelection %q: %w", n.cfg.PageSelection, err)
@@ -568,11 +641,11 @@ func (n *Node) imagePageSelection(pageCount int) ([]string, error) {
 	if len(pages) == 0 {
 		return nil, fmt.Errorf("pdf-extract: pageSelection %q resolves to no pages", n.cfg.PageSelection)
 	}
-	return tokens, nil
+	return pages, nil
 }
 
-func (n *Node) executeAttachments(ctx context.Context, raw []byte, conf *model.Configuration) error {
-	stubs, err := api.Attachments(ctx, bytes.NewReader(raw), conf)
+func (n *Node) executeAttachments(ctx context.Context, pdfCtx *model.Context) error {
+	stubs, err := pdfCtx.ListAttachments(ctx)
 	if err != nil {
 		return extractionFailure("attachment", n.cfg, err)
 	}
@@ -587,11 +660,10 @@ func (n *Node) executeAttachments(ctx context.Context, raw []byte, conf *model.C
 		if err := ctx.Err(); err != nil {
 			return fmt.Errorf("pdf-extract: attachment extraction failed: %w", err)
 		}
-		// Extract one listed name-tree id at a time so each reparsing can use
-		// the remaining total budget. This trades repeated in-memory parse cost
-		// for the tightest resource limit pdfcpu's high-level API exposes.
-		perAttachmentConf := n.newExtractionConfiguration(budget.remaining())
-		extracted, err := api.ExtractAttachmentsRaw(ctx, bytes.NewReader(raw), "", []string{stub.ID}, perAttachmentConf)
+		// Extract one listed name-tree id at a time so each decode can use the
+		// remaining total budget without reparsing the PDF.
+		useArtifactConfiguration(pdfCtx, n.newArtifactConfiguration(budget.remaining()))
+		extracted, err := pdfCtx.ExtractAttachments(ctx, []string{stub.ID})
 		if err != nil {
 			return extractionFailure("attachment", n.cfg, err)
 		}
