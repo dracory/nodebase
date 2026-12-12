@@ -1246,6 +1246,12 @@ func msgToPayload(v interface{}, parentID string) nodestore.MessageInterface {
 	if !ok {
 		out.SetPayload(v) // primitive return — carry it as the payload
 	} else {
+		// The exported map can alias the live JS msg object (goja
+		// wraps the injected Go map) — and the send queue drains on
+		// its own goroutine while the script may still be running.
+		// Copy before the deletes below so neither the deletes nor
+		// the output metadata mutate shared state.
+		m = nodebase.DeepCopyMetadata(m)
 		if id, _ := m["_msgid"].(string); id != "" {
 			out.SetID(id)
 			passedThrough = true
