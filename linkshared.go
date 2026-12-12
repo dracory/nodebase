@@ -1,14 +1,22 @@
 package nodebase
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
 	nodestore "github.com/dracory/nodestore"
 )
 
-// linkCallStackKey is the Metadata key holding the link call stack.
+// LinkCallStackKey is the Metadata key holding the link call stack.
 const LinkCallStackKey = "linkCallStack"
+
+// ErrNoPendingResponse marks a ResolveResponse miss: the correlation
+// was already consumed (e.g. a second linkOut "return" answering the
+// same linkCall) or timed out. Node-RED's actionflows_out emits to an
+// event with no listener in that situation — a silent drop — so the
+// linkOut return path treats this sentinel as benign.
+var ErrNoPendingResponse = errors.New("no pending response correlation")
 
 // defaultLinkCallTimeout bounds the wait for a linkOut return when the
 // node configures no explicit timeout.
@@ -78,6 +86,14 @@ func LinkCallInto(host NodeHost, workflowID, callerID, target string, msg nodest
 	entry := map[string]interface{}{"nodeId": callerID}
 	msg.GetMetadata()[LinkCallStackKey] = append(stack, entry)
 
+	// Capture the caller-level correlation id before InjectMessage
+	// restamps metadata["msgId"] with the inner traversal's pending id.
+	// The response must hand that caller-level id back — otherwise a
+	// downstream httpResponse resolves the already-consumed inner
+	// pending entry ("no pending request") and the real requester is
+	// never answered.
+	callerMsgID, _ := msg.GetMetadata()["msgId"].(string)
+
 	msgID, ch, err := host.InjectMessage(workflowID, target, msg)
 	if err != nil {
 		return nil, fmt.Errorf("linkCall: cannot reach link %q: %w", target, err)
@@ -87,6 +103,9 @@ func LinkCallInto(host NodeHost, workflowID, callerID, target string, msg nodest
 	}
 	select {
 	case response := <-ch:
+		if callerMsgID != "" && response.GetMetadata() != nil {
+			response.GetMetadata()["msgId"] = callerMsgID
+		}
 		return response, nil
 	case <-time.After(timeout):
 		host.DiscardPending(msgID)

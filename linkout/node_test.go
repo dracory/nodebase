@@ -16,11 +16,12 @@ import (
 
 // fakeHost records emits and lookup targets.
 type fakeHost struct {
-	nodes     map[string]nodestore.NodeInterface
-	emitted   map[string]nodestore.MessageInterface
-	resolved  string
-	resolvedP nodestore.MessageInterface
-	emitErr   error
+	nodes      map[string]nodestore.NodeInterface
+	emitted    map[string]nodestore.MessageInterface
+	resolved   string
+	resolvedP  nodestore.MessageInterface
+	resolveErr error
+	emitErr    error
 }
 
 func (h *fakeHost) Emit(wf, nodeID string, p nodestore.MessageInterface, ports []string) error {
@@ -37,7 +38,7 @@ func (h *fakeHost) InjectMessage(wf, from string, p nodestore.MessageInterface) 
 func (h *fakeHost) ResolveResponse(id string, p nodestore.MessageInterface) error {
 	h.resolved = id
 	h.resolvedP = p
-	return nil
+	return h.resolveErr
 }
 func (h *fakeHost) DiscardPending(id string) {}
 func (h *fakeHost) LookupNode(wf, nodeID string) (nodestore.NodeInterface, bool) {
@@ -137,10 +138,29 @@ func TestLinkOutReturnMode(t *testing.T) {
 }
 
 func TestLinkOutReturnNoStack(t *testing.T) {
+	// Node-RED actionflows_out semantics: a return with no call stack
+	// (or an already-answered caller) is consumed silently.
 	host := newHost()
 	n := newNode(&LinkOutConfig{Mode: "return"}, host)
-	if _, err := n.Execute(context.Background(), nodestore.NewMessage()); err == nil {
-		t.Fatal("return without call stack should fail")
+	if _, err := n.Execute(context.Background(), nodestore.NewMessage()); err != nil {
+		t.Fatalf("return without call stack should be silent, got %v", err)
+	}
+	if host.resolved != "" {
+		t.Fatal("return without call stack must not resolve a response")
+	}
+}
+
+func TestLinkOutReturnNoPendingSilent(t *testing.T) {
+	host := newHost()
+	host.resolveErr = nodebase.ErrNoPendingResponse
+	n := newNode(&LinkOutConfig{Mode: "return"}, host)
+	in := nodestore.NewMessage().SetMetadata(map[string]interface{}{
+		nodebase.LinkCallStackKey: []interface{}{
+			map[string]interface{}{"nodeId": "lc1", "msgId": "gone-1"},
+		},
+	})
+	if _, err := n.Execute(context.Background(), in); err != nil {
+		t.Fatalf("already-answered return should be silent, got %v", err)
 	}
 }
 

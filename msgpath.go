@@ -100,6 +100,103 @@ func DeletePath(data interface{}, path string) {
 	delete(cur, parts[len(parts)-1])
 }
 
+// GetPathIdx resolves a Node-RED message property path with bracket
+// selectors: "uri[0]", "req.query[\"cmd\"]", "a.b[1].c". Dot-separated
+// names index maps; "[n]" indexes arrays (or map keys spelled as
+// numbers); "[\"k\"]"/"['k']" index map keys containing dots or spaces.
+// Paths without brackets behave exactly like GetPath.
+func GetPathIdx(m map[string]interface{}, path string) (interface{}, bool) {
+	if !strings.ContainsAny(path, "[\"'") {
+		return GetPath(m, path)
+	}
+	cur := m
+	segs := splitMsgPath(path)
+	for i, seg := range segs {
+		// First selector of a segment reads the map key; bracket
+		// selectors then descend into the resolved value.
+		if i > 0 || seg.name == "" {
+			// unreachable for well-formed paths; safety net
+			return nil, false
+		}
+		v, ok := cur[seg.name]
+		if !ok {
+			return nil, false
+		}
+		for _, sel := range seg.selectors {
+			v, ok = applySelector(v, sel)
+			if !ok {
+				return nil, false
+			}
+		}
+		if i == len(segs)-1 {
+			return v, true
+		}
+		cur, ok = v.(map[string]interface{})
+		if !ok {
+			return nil, false
+		}
+	}
+	return nil, false
+}
+
+type msgPathSeg struct {
+	name      string
+	selectors []string // raw bracket contents, quotes stripped for strings
+}
+
+// splitMsgPath tokenizes "a.b[0].c[\"d e\"]" into named segments with
+// their bracket selectors. Bracket contents keep their raw spelling;
+// applySelector interprets numerics as indexes.
+func splitMsgPath(path string) []msgPathSeg {
+	var segs []msgPathSeg
+	i := 0
+	for i < len(path) {
+		// read name up to '.' or '['
+		j := i
+		for j < len(path) && path[j] != '.' && path[j] != '[' {
+			j++
+		}
+		seg := msgPathSeg{name: path[i:j]}
+		i = j
+		// read bracket selectors
+		for i < len(path) && path[i] == '[' {
+			k := strings.IndexByte(path[i:], ']')
+			if k < 0 {
+				break
+			}
+			inner := path[i+1 : i+k]
+			seg.selectors = append(seg.selectors, strings.Trim(inner, "\"'"))
+			i += k + 1
+		}
+		segs = append(segs, seg)
+		if i < len(path) && path[i] == '.' {
+			i++
+		}
+	}
+	return segs
+}
+
+// applySelector descends one level: numeric selectors index slices
+// (and integral map keys), anything else indexes map keys.
+func applySelector(v interface{}, sel string) (interface{}, bool) {
+	switch t := v.(type) {
+	case []interface{}:
+		if n, err := ToFloat(sel); err == nil {
+			idx := int(n)
+			if idx >= 0 && idx < len(t) {
+				return t[idx], true
+			}
+		}
+		return nil, false
+	case map[string]interface{}:
+		if out, ok := t[sel]; ok {
+			return out, true
+		}
+		return nil, false
+	}
+	return nil, false
+}
+
 // lookupProperty resolves a simple property path against the payload:
 // "payload" → Data; otherwise checks Metadata[key] first, then a dotted
 // path inside a map-typed Data.

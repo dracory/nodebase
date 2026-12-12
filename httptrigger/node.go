@@ -154,7 +154,7 @@ type HTTPTrigger struct {
 // defaultResponseTimeout is how long a trigger waits for the flow to
 // produce an httpResponse before falling back to a 504 (Node-RED waits
 // indefinitely; the finite default is a deliberate deviation).
-const defaultResponseTimeout = 15 * time.Second
+const defaultResponseTimeout = 120 * time.Second
 
 // maxTriggerBodyBytes caps request bodies decoded by the trigger
 // (Node-RED's body-parser default is ~100kb; 1 MiB leaves headroom).
@@ -295,6 +295,12 @@ func (n *HTTPTrigger) handleRequest(w http.ResponseWriter, r *http.Request) {
 	headers := headerObject(r.Header)
 	params := map[string]string{}
 	for _, p := range n.params {
+		if p == "_splat" {
+			// Node-RED exposes the "*" splat as req.params[0] — a
+			// single string holding the remainder of the path.
+			params["0"] = r.PathValue(p)
+			continue
+		}
 		params[p] = r.PathValue(p)
 	}
 

@@ -393,16 +393,25 @@ func (n *ChangeNode) applySet(input nodestore.MessageInterface, rule ChangeRule)
 		src = rule.Value // typedInput "msg": Value is the source path
 	}
 	if src != "" {
-		// Copy semantics (Node-RED tot:"msg"): read another message
-		// property — metadata first, then inside the payload map.
-		if path, ok := nodebase.MsgPath(src); ok {
-			value, _ = nodebase.GetPath(input.GetMetadata(), path)
-		} else if src == "payload" {
+		// Copy semantics (Node-RED tot:"msg"): the source is a
+		// msg-relative property path — "msg." prefix optional.
+		// "payload"/"payload.*" read the payload; every other path
+		// reads Metadata (where Node-RED's msg.<prop> lives), with a
+		// payload-map fallback for bare names.
+		path := src
+		if rest, ok := strings.CutPrefix(path, "msg."); ok && rest != "" {
+			path = rest
+		}
+		if path == "payload" {
 			value = input.GetPayload()
-		} else if m, ok := input.GetPayload().(map[string]interface{}); ok {
-			// A "payload.x" source is a path inside the payload itself —
-			// strip the leading "payload." before walking the map.
-			value, _ = nodebase.GetPath(m, strings.TrimPrefix(src, "payload."))
+		} else if rest, ok := strings.CutPrefix(path, "payload."); ok && rest != "" {
+			if m, isMap := input.GetPayload().(map[string]interface{}); isMap {
+				value, _ = nodebase.GetPath(m, rest)
+			}
+		} else if v, found := nodebase.GetPath(input.GetMetadata(), path); found {
+			value = v
+		} else if m, isMap := input.GetPayload().(map[string]interface{}); isMap {
+			value, _ = nodebase.GetPath(m, path)
 		}
 	} else {
 		rc := n.ruleContext()

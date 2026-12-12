@@ -530,7 +530,7 @@ func (n *FunctionNode) dispatch() (nodestore.MessageInterface, error) {
 		}
 	}
 
-	if workflow, ok := n.host.RunningFlow(n.workflowID); ok && workflow != nil {
+	if workflow, ok := nodebase.ExecutionWorkflow(n.host, n.workflowID); ok && workflow != nil {
 		// Ordered multi-send: enqueue on the node's shared FIFO worker
 		// so sends propagate in call order — both within one Execute
 		// and across separate invocations — through the synchronous
@@ -626,7 +626,7 @@ func (n *FunctionNode) handleSend(v interface{}) {
 	if !async {
 		return
 	}
-	workflow, ok := n.host.RunningFlow(n.workflowID)
+	workflow, ok := nodebase.ExecutionWorkflow(n.host, n.workflowID)
 	if !ok || workflow == nil {
 		return // no running flow (activation, undeployed) — drop
 	}
@@ -778,6 +778,17 @@ func (n *FunctionNode) injectGlobals(vm *goja.Runtime, input nodestore.MessageIn
 	if err := vm.Set("console", consoleObj); err != nil {
 		return err
 	}
+	// goja ships no Intl API; Node-RED scripts run on V8 which does.
+	// A Go-backed subset (DateTimeFormat) keeps date-formatting
+	// scripts working — see intl.go. The constructor must be a JS
+	// function (goja cannot `new` a Go func), so a shim delegates to
+	// the Go factory.
+	if err := vm.Set("__noderun_intl_dtf", intlDTFFactory(vm)); err != nil {
+		return err
+	}
+	if _, err := vm.RunString(`var Intl = { DateTimeFormat: function (locale, options) { return __noderun_intl_dtf(locale, options); } };`); err != nil {
+		return err
+	}
 
 	// Node-RED context scopes: `context` is node-scoped (namespaced by
 	// workflow+node), `flow` is shared by all nodes of the workflow
@@ -892,6 +903,46 @@ func (n *FunctionNode) linkCall(vm *goja.Runtime, args []goja.Value) (goja.Value
 	return vm.ToValue(out), nil
 }
 
+// contextFuncMarker keys the persisted wrapper used when a script stores
+// a function value in context. Context stores serialize to JSON, which
+// cannot represent goja functions, so the source text is kept instead
+// and recompiled inside whichever VM reads the key back.
+const contextFuncMarker = "__noderun_context_func_source__"
+
+// contextStoredValue converts a raw ContextStore value back into a
+// script value for vm. Persisted function wrappers are recompiled so
+// global.set('fn', function...) round-trips across function nodes, the
+// same way Node-RED's in-memory context shares function values.
+func contextStoredValue(vm *goja.Runtime, v interface{}) goja.Value {
+	if m, ok := v.(map[string]interface{}); ok {
+		if src, ok := m[contextFuncMarker].(string); ok {
+			// Helpers recorded at set-time are compiled inside an IIFE
+			// so the returned function closes over them without
+			// polluting the VM's global scope.
+			if raw, ok := m[contextFuncHelpersKey].([]interface{}); ok && len(raw) > 0 {
+				var b strings.Builder
+				b.WriteString("(function(){")
+				for _, h := range raw {
+					if s, ok := h.(string); ok {
+						b.WriteString(s)
+						b.WriteByte('\n')
+					}
+				}
+				b.WriteString("return (")
+				b.WriteString(src)
+				b.WriteString(");})()")
+				if fv, err := vm.RunString(b.String()); err == nil {
+					return fv
+				}
+			}
+			if fv, err := vm.RunString("(" + src + ")"); err == nil {
+				return fv
+			}
+		}
+	}
+	return vm.ToValue(v)
+}
+
 // contextObject builds the JS API object for one context scope:
 // get/keys read through the host's ContextStore, set writes through
 // it (undefined/null deletes the key, matching Node-RED where setting
@@ -899,6 +950,21 @@ func (n *FunctionNode) linkCall(vm *goja.Runtime, args []goja.Value) (goja.Value
 // events rather than aborting the script — a read miss simply yields
 // undefined, same as an unset key.
 func (n *FunctionNode) contextObject(vm *goja.Runtime, scope, scopeID string) map[string]interface{} {
+	obj := n.contextScopeObject(vm, scope, scopeID)
+	if scope == nodebase.ContextScopeNode {
+		// Node-RED's context object exposes the other scopes as
+		// properties: context.flow.get(...) and context.global.get(...)
+		// address the flow and global stores from node scope.
+		obj["flow"] = n.contextScopeObject(vm, nodebase.ContextScopeFlow, n.workflowID)
+		obj["global"] = n.contextScopeObject(vm, nodebase.ContextScopeGlobal, "")
+	}
+	return obj
+}
+
+// contextScopeObject builds the get/set/keys API for one context
+// scope. Node-scope callers additionally expose flow/global sub-objects
+// (see contextObject); scope objects themselves stay flat.
+func (n *FunctionNode) contextScopeObject(vm *goja.Runtime, scope, scopeID string) map[string]interface{} {
 	return map[string]interface{}{
 		"get": func(call goja.FunctionCall) goja.Value {
 			if len(call.Arguments) == 0 {
@@ -912,7 +978,7 @@ func (n *FunctionNode) contextObject(vm *goja.Runtime, scope, scopeID string) ma
 			if !ok {
 				return goja.Undefined()
 			}
-			return vm.ToValue(v)
+			return contextStoredValue(vm, v)
 		},
 		"set": func(call goja.FunctionCall) goja.Value {
 			if len(call.Arguments) < 2 {
@@ -923,6 +989,22 @@ func (n *FunctionNode) contextObject(vm *goja.Runtime, scope, scopeID string) ma
 			var err error
 			if goja.IsUndefined(arg) || goja.IsNull(arg) {
 				err = n.host.ResolvedContextStore().DeleteContext(scope, scopeID, key)
+			} else if _, isFunc := goja.AssertFunction(arg); isFunc {
+				stored := map[string]interface{}{
+					contextFuncMarker: arg.String(),
+				}
+				// Persist the defining script's top-level function
+				// declarations as helpers: a stored function may close
+				// over siblings (locutus ports) that arg.String()
+				// does not include.
+				var helpers []string
+				for _, d := range topLevelDecls(n.config.Func) {
+					helpers = append(helpers, d.src)
+				}
+				if len(helpers) > 0 {
+					stored[contextFuncHelpersKey] = helpers
+				}
+				err = n.host.ResolvedContextStore().SetContext(scope, scopeID, key, stored)
 			} else {
 				err = n.host.ResolvedContextStore().SetContext(scope, scopeID, key, arg.Export())
 			}
@@ -990,7 +1072,14 @@ func (s *functionState) program(key, source string) (*goja.Program, error) {
 	if key != "func" {
 		args = "(undefined, node, context, flow, global, env)"
 	}
-	wrapped := "var __result = (async function (msg, node, context, flow, global, env) {\n" +
+	// Parameter names are __-prefixed on purpose: node/context/flow/
+	// global/env are injected as sandbox globals (see setupVM), and
+	// Node-RED lets user code redeclare them (e.g. `let context = ...`).
+	// Named parameters made such declarations a SyntaxError; with
+	// __-names the body resolves those identifiers to the same globals,
+	// preserving Node-RED shadowing semantics. Only `msg` keeps its
+	// Node-RED parameter name.
+	wrapped := "var __result = (async function (msg, __node, __context, __flow, __global, __env) {\n" +
 		source + "\n})" + args + ";"
 	prog, err := goja.Compile("function", wrapped, false)
 	if err != nil {

@@ -448,7 +448,7 @@ func (n *BatchNode) emitSequence(msgs []nodestore.MessageInterface) {
 // drainEmits walks the emission queue FIFO until empty; each sequence
 // propagates fully (synchronous traverse per message) before the next.
 func (n *BatchNode) drainEmits() {
-	workflow, _ := n.host.RunningFlow(n.workflowID)
+	workflow, _ := nodebase.ExecutionWorkflow(n.host, n.workflowID)
 	ctx := n.host.RunContext(n.workflowID)
 	state := n.state()
 	for {

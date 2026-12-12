@@ -39,11 +39,19 @@ func UnescapeTCP(s string) string {
 
 // MuxPattern converts a Node-RED-style path with ":name" segments into
 // a Go 1.22 ServeMux pattern with "{name}" wildcards, returning the
-// pattern and the parameter names in order.
+// pattern and the parameter names in order. A trailing "*" segment is
+// Node-RED's splat wildcard — it becomes the multi-segment wildcard
+// "{_splat...}"; callers surface its value under the numeric key "0"
+// to match Node-RED's req.params[0] shape.
 func MuxPattern(path string) (string, []string) {
 	segments := strings.Split(path, "/")
 	var params []string
 	for i, seg := range segments {
+		if seg == "*" && i == len(segments)-1 {
+			params = append(params, "_splat")
+			segments[i] = "{_splat...}"
+			continue
+		}
 		if strings.HasPrefix(seg, ":") && len(seg) > 1 {
 			params = append(params, seg[1:])
 			segments[i] = "{" + seg[1:] + "}"

@@ -5,6 +5,7 @@ import (
 	"context"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"github.com/dracory/nodebase"
 	nodestore "github.com/dracory/nodestore"
@@ -115,6 +116,12 @@ func (n *LinkOutNode) Execute(ctx context.Context, input nodestore.MessageInterf
 			push.SetMetadata(map[string]interface{}{})
 		}
 		push.GetMetadata()["linkSource"] = n.GetID()
+		// The push is a sub-traversal of the same logical message:
+		// preserveMsgId keeps the caller's correlation id so a
+		// downstream linkOut "return" resolves the linkCall's pending
+		// request instead of the fresh fire-and-forget msgId that
+		// Emit would otherwise stamp (and immediately discard).
+		push.GetMetadata()["preserveMsgId"] = true
 		// emit seeds the edges FROM the linkIn node, so the pushed
 		// clone travels through the link in's downstream wiring
 		if err := n.host.Emit(n.workflowID, target, push, nil); err != nil {
@@ -128,10 +135,14 @@ func (n *LinkOutNode) Execute(ctx context.Context, input nodestore.MessageInterf
 
 // execReturn pops the top link call stack entry and resolves the
 // linkCall's pending message, delivering the processed payload back.
+// Node-RED's actionflows_out semantics: a message with no call stack
+// (or a stack whose caller already consumed its response — e.g. the
+// shared-tail fan-out where several return nodes see one message) is
+// dropped silently, never an error.
 func (n *LinkOutNode) execReturn(input nodestore.MessageInterface) error {
 	stack, _ := input.GetMetadata()[nodebase.LinkCallStackKey].([]interface{})
 	if len(stack) == 0 {
-		return fmt.Errorf("linkOut return: link call stack is empty (message was not sent by a linkCall)")
+		return nil
 	}
 	top, _ := stack[len(stack)-1].(map[string]interface{})
 	input.GetMetadata()[nodebase.LinkCallStackKey] = stack[:len(stack)-1]
@@ -145,7 +156,13 @@ func (n *LinkOutNode) execReturn(input nodestore.MessageInterface) error {
 	if msgID == "" {
 		return fmt.Errorf("linkOut return: caller message id unknown")
 	}
-	return n.host.ResolveResponse(msgID, input)
+	if err := n.host.ResolveResponse(msgID, input); err != nil {
+		if errors.Is(err, nodebase.ErrNoPendingResponse) {
+			return nil
+		}
+		return err
+	}
+	return nil
 }
 
 // checkLinkInTarget verifies a link target exists and is a linkIn node

@@ -113,6 +113,22 @@ type NodeHost interface {
 	QueueService() QueueService
 }
 
+// ExecutionWorkflow returns the workflow definition an executor must
+// traverse when it emits outside the synchronous Execute return
+// (function node.send drains, switch repair, sort/batch emission
+// queues). RunningFlow is allowed to return an admin-safe view — a
+// credential-masked clone — so hosts that inject secrets at deploy
+// expose the live graph through the optional RunningFlowForExecution
+// method instead. Hosts without it fall back to RunningFlow.
+func ExecutionWorkflow(host NodeHost, workflowID string) (nodestore.WorkflowInterface, bool) {
+	if h, ok := host.(interface {
+		RunningFlowForExecution(string) (nodestore.WorkflowInterface, bool)
+	}); ok {
+		return h.RunningFlowForExecution(workflowID)
+	}
+	return host.RunningFlow(workflowID)
+}
+
 // QueueService is the host's staging-queue service — a structural
 // capability NodeHost exposes so the queue and checkpoint executors
 // can stage, hold and release messages without knowing the concrete

@@ -43,12 +43,13 @@ func EvalSwitchRuleCtx(rule SwitchRule, payload nodestore.MessageInterface, rc *
 			// itself — works for scalar payloads too.
 			value, found = payload.GetPayload(), true
 		} else if m, ok := payload.GetPayload().(map[string]interface{}); ok {
-			value, found = GetPath(m, rule.Property)
+			value, found = GetPathIdx(m, rule.Property)
 		}
 		if !found {
 			// Node-RED msg.<prop> can point outside payload (topic,
-			// parts, …) — fall back to message metadata.
-			value, found = GetPath(payload.GetMetadata(), rule.Property)
+			// parts, uri[0], req.query["x"], …) — fall back to message
+			// metadata. GetPathIdx understands bracket selectors.
+			value, found = GetPathIdx(payload.GetMetadata(), rule.Property)
 		}
 	}
 
@@ -107,9 +108,19 @@ func EvalSwitchRuleCtx(rule SwitchRule, payload nodestore.MessageInterface, rc *
 			switchCompare(value, rule.expectedValue2(payload, rc)) <= 0
 	case "hask":
 		// The resolved property is an object that has the named key.
-		if m, ok := value.(map[string]interface{}); ok && found {
-			_, has := m[rule.Value]
-			return has
+		// Arrays count too — Node-RED's hasOwnProperty treats a valid
+		// index as a present key (uri hask "1" matches a 2+-segment path).
+		if found {
+			switch m := value.(type) {
+			case map[string]interface{}:
+				_, has := m[rule.Value]
+				return has
+			case []interface{}:
+				if n, err := ToFloat(rule.Value); err == nil && n == float64(int(n)) {
+					idx := int(n)
+					return idx >= 0 && idx < len(m)
+				}
+			}
 		}
 		return false
 	case "head":

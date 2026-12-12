@@ -388,7 +388,7 @@ func partsIndex(parts map[string]interface{}) int {
 // a downstream join sees a complete sequence (Node-RED repair).
 func (n *SwitchNode) emitRepaired(group []queuedMsg) {
 	sort.SliceStable(group, func(i, j int) bool { return group[i].index < group[j].index })
-	workflow, _ := n.host.RunningFlow(n.workflowID)
+	workflow, _ := nodebase.ExecutionWorkflow(n.host, n.workflowID)
 	ctx := n.host.RunContext(n.workflowID)
 	if workflow == nil {
 		return

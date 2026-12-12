@@ -255,7 +255,7 @@ func (n *SortNode) queueEmission(msgs []nodestore.MessageInterface) {
 
 // drainEmits walks the emission queue FIFO until empty.
 func (n *SortNode) drainEmits() {
-	workflow, _ := n.host.RunningFlow(n.workflowID)
+	workflow, _ := nodebase.ExecutionWorkflow(n.host, n.workflowID)
 	ctx := n.host.RunContext(n.workflowID)
 	state := n.state()
 	for {
