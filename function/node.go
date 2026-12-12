@@ -672,9 +672,12 @@ func (n *FunctionNode) injectGlobals(vm *goja.Runtime, input nodestore.MessageIn
 			return err
 		}
 	} else {
-		msg := map[string]interface{}{}
-		for k, v := range input.GetMetadata() {
-			msg[k] = v
+		// Deep-copy metadata: nested maps (req, query, headers) are
+		// shared Go values — a script writing msg.req.x must not
+		// mutate state visible to sibling branches or the journal.
+		msg := nodebase.DeepCopyMetadata(input.GetMetadata())
+		if msg == nil {
+			msg = map[string]interface{}{}
 		}
 		msg["payload"] = input.GetPayload()
 		// Node-RED msg._msgid is the per-instance envelope ID;

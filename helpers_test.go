@@ -369,18 +369,43 @@ func TestClonePayload(t *testing.T) {
 	if fc.GetPayload() == nil {
 		t.Fatal("non-JSON payload should be shared, not dropped")
 	}
+	// Nested metadata must be detached: sibling branches share the
+	// parent map's values under a shallow copy, so a node writing
+	// msg.req.x on one branch would race with readers of another.
+	src.SetMetadata(map[string]interface{}{
+		"req": map[string]interface{}{"params": map[string]interface{}{"id": "1"}},
+		"headers": map[string][]string{"X-Test": {"a"}},
+	})
+	mc := ClonePayload(src)
+	req := mc.GetMetadata()["req"].(map[string]interface{})
+	req["params"].(map[string]interface{})["id"] = "2"
+	if src.GetMetadata()["req"].(map[string]interface{})["params"].(map[string]interface{})["id"] != "1" {
+		t.Fatal("nested metadata map shared between clone and source")
+	}
+	hdr := mc.GetMetadata()["headers"].(map[string][]string)
+	hdr["X-Test"][0] = "b"
+	if src.GetMetadata()["headers"].(map[string][]string)["X-Test"][0] != "a" {
+		t.Fatal("typed metadata map shared between clone and source")
+	}
 }
 
-// TestCloneMetadata verifies the shallow copy.
+// TestCloneMetadata verifies the deep copy.
 func TestCloneMetadata(t *testing.T) {
 	if m := CloneMetadata(nil); m == nil || len(m) != 0 {
 		t.Fatal("nil input should yield empty map")
 	}
-	src := nodestore.NewMessage().SetMetadata(map[string]interface{}{"a": 1})
+	src := nodestore.NewMessage().SetMetadata(map[string]interface{}{
+		"a":    1,
+		"deep": map[string]interface{}{"b": []interface{}{1.0}},
+	})
 	m := CloneMetadata(src)
 	m["a"] = 2
 	if src.GetMetadata()["a"] != 1 {
 		t.Fatal("metadata shared after CloneMetadata")
+	}
+	m["deep"].(map[string]interface{})["b"].([]interface{})[0] = 9.0
+	if src.GetMetadata()["deep"].(map[string]interface{})["b"].([]interface{})[0] != 1.0 {
+		t.Fatal("nested metadata shared after CloneMetadata")
 	}
 }
 
