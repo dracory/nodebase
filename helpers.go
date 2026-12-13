@@ -168,9 +168,9 @@ func ClonePayload(p nodestore.MessageInterface) nodestore.MessageInterface {
 const maxMetadataCopyDepth = 64
 
 // DeepCopyMetadata returns a deep copy of a message metadata map.
-// Containers (maps, slices, arrays, pointers, interfaces) are copied
-// recursively with their concrete types preserved; scalars, []byte,
-// funcs, chans and other opaque values are shared as-is.
+// Containers (maps, slices, arrays, structs' exported fields, pointers,
+// interfaces) are copied recursively with their concrete types preserved;
+// scalars, []byte, funcs, chans and other opaque values are shared as-is.
 func DeepCopyMetadata(in map[string]interface{}) map[string]interface{} {
 	if in == nil {
 		return nil
@@ -243,6 +243,22 @@ func deepCopyMetadataValue(v interface{}, depth int) interface{} {
 				out.Index(i).Set(reflect.Zero(rv.Type().Elem()))
 			} else {
 				out.Index(i).Set(reflect.ValueOf(cv))
+			}
+		}
+		return out.Interface()
+	case reflect.Struct:
+		out := reflect.New(rv.Type()).Elem()
+		out.Set(rv) // unexported fields stay shallow: reflect cannot read or write them
+		for i := 0; i < rv.NumField(); i++ {
+			ft := rv.Type().Field(i)
+			if !ft.IsExported() {
+				continue
+			}
+			cv := deepCopyMetadataValue(rv.Field(i).Interface(), depth+1)
+			if cv == nil {
+				out.Field(i).Set(reflect.Zero(ft.Type))
+			} else {
+				out.Field(i).Set(reflect.ValueOf(cv))
 			}
 		}
 		return out.Interface()

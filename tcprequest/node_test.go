@@ -105,6 +105,7 @@ func TestTCPRequestTimeoutMode(t *testing.T) {
 func TestTCPRequestDelimiterMode(t *testing.T) {
 	port := echoServer(t, func(conn net.Conn) {
 		defer func() { _ = conn.Close() }()
+		_, _ = conn.Read(make([]byte, 64)) // drain the request first so close isn't a RST
 		_, _ = conn.Write([]byte("part1<END>extra ignored"))
 	})
 	n := newNode(&TCPRequestConfig{
@@ -122,6 +123,7 @@ func TestTCPRequestDelimiterMode(t *testing.T) {
 func TestTCPRequestLengthMode(t *testing.T) {
 	port := echoServer(t, func(conn net.Conn) {
 		defer func() { _ = conn.Close() }()
+		_, _ = conn.Read(make([]byte, 64)) // drain the request first so close isn't a RST
 		_, _ = conn.Write([]byte("0123456789EXTRA"))
 	})
 	n := newNode(&TCPRequestConfig{
@@ -189,6 +191,7 @@ func TestTCPRequestOutChar(t *testing.T) {
 	// Node-RED out:"char" + splitc — reply ends at the delimiter byte.
 	port := echoServer(t, func(conn net.Conn) {
 		defer func() { _ = conn.Close() }()
+		_, _ = conn.Read(make([]byte, 64)) // drain the request first so close isn't a RST
 		_, _ = conn.Write([]byte("first\nsecond"))
 	})
 	n := newNode(&TCPRequestConfig{
@@ -207,6 +210,7 @@ func TestTCPRequestOutCount(t *testing.T) {
 	// Node-RED out:"count" + splitc — reply is exactly N bytes.
 	port := echoServer(t, func(conn net.Conn) {
 		defer func() { _ = conn.Close() }()
+		_, _ = conn.Read(make([]byte, 64)) // drain the request first so close isn't a RST
 		_, _ = conn.Write([]byte("0123456789EXTRA"))
 	})
 	n := newNode(&TCPRequestConfig{

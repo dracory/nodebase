@@ -373,7 +373,7 @@ func TestClonePayload(t *testing.T) {
 	// parent map's values under a shallow copy, so a node writing
 	// msg.req.x on one branch would race with readers of another.
 	src.SetMetadata(map[string]interface{}{
-		"req": map[string]interface{}{"params": map[string]interface{}{"id": "1"}},
+		"req":     map[string]interface{}{"params": map[string]interface{}{"id": "1"}},
 		"headers": map[string][]string{"X-Test": {"a"}},
 	})
 	mc := ClonePayload(src)
@@ -386,6 +386,44 @@ func TestClonePayload(t *testing.T) {
 	hdr["X-Test"][0] = "b"
 	if src.GetMetadata()["headers"].(map[string][]string)["X-Test"][0] != "a" {
 		t.Fatal("typed metadata map shared between clone and source")
+	}
+}
+
+type copyTestInner struct {
+	Tags map[string]string
+	id   string
+}
+
+type copyTestOuter struct {
+	Inner  copyTestInner
+	Ptr    *copyTestInner
+	Nested []map[string]int
+	ID     string
+}
+
+// TestDeepCopyMetadataStructs verifies struct values in metadata do not
+// share exported maps, pointers or slices with the source, while keeping
+// unexported fields and plain values intact.
+func TestDeepCopyMetadataStructs(t *testing.T) {
+	src := map[string]interface{}{
+		"v": copyTestOuter{
+			Inner:  copyTestInner{Tags: map[string]string{"a": "1"}, id: "x"},
+			Ptr:    &copyTestInner{Tags: map[string]string{"p": "1"}},
+			Nested: []map[string]int{{"n": 1}},
+			ID:     "o",
+		},
+	}
+	cp := DeepCopyMetadata(src)
+	got := cp["v"].(copyTestOuter)
+	if got.ID != "o" || got.Inner.id != "x" {
+		t.Fatalf("struct values not preserved: %+v", got)
+	}
+	got.Inner.Tags["a"] = "changed"
+	got.Ptr.Tags["p"] = "changed"
+	got.Nested[0]["n"] = 2
+	orig := src["v"].(copyTestOuter)
+	if orig.Inner.Tags["a"] != "1" || orig.Ptr.Tags["p"] != "1" || orig.Nested[0]["n"] != 1 {
+		t.Fatal("struct fields shared between copy and source")
 	}
 }
 
