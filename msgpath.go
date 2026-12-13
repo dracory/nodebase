@@ -114,7 +114,7 @@ func GetPathIdx(m map[string]interface{}, path string) (interface{}, bool) {
 	for i, seg := range segs {
 		// First selector of a segment reads the map key; bracket
 		// selectors then descend into the resolved value.
-		if i > 0 || seg.name == "" {
+		if seg.name == "" {
 			// unreachable for well-formed paths; safety net
 			return nil, false
 		}
@@ -162,6 +162,10 @@ func splitMsgPath(path string) []msgPathSeg {
 		for i < len(path) && path[i] == '[' {
 			k := strings.IndexByte(path[i:], ']')
 			if k < 0 {
+				// unclosed bracket: blank the name so GetPathIdx
+				// rejects the path, and stop — i cannot advance
+				seg.name = ""
+				i = len(path)
 				break
 			}
 			inner := path[i+1 : i+k]
@@ -176,8 +180,9 @@ func splitMsgPath(path string) []msgPathSeg {
 	return segs
 }
 
-// applySelector descends one level: numeric selectors index slices
-// (and integral map keys), anything else indexes map keys.
+// applySelector descends one level: on slices the selector must parse as
+// a non-negative index; on maps it is used as the literal key (quotes
+// already stripped), so both m[0] and m["0"] address key "0".
 func applySelector(v interface{}, sel string) (interface{}, bool) {
 	switch t := v.(type) {
 	case []interface{}:
