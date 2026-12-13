@@ -4,7 +4,9 @@ package httpresponse
 import (
 	"context"
 	_ "embed"
+	"errors"
 	"fmt"
+
 	"github.com/dracory/nodebase"
 	nodestore "github.com/dracory/nodestore"
 )
@@ -139,6 +141,14 @@ func (n *HTTPResponse) Execute(ctx context.Context, input nodestore.MessageInter
 	input.GetMetadata()["responseHeaders"] = headers
 
 	if err := n.host.ResolveResponse(msgID, input); err != nil {
+		// A missing correlation is benign in Node-RED terms: the
+		// request was already answered (first response wins) or the
+		// client went away — response nodes firing late on
+		// fire-and-forget branches are silent no-ops there, never
+		// flow errors. Other ResolveResponse failures stay errors.
+		if errors.Is(err, nodebase.ErrNoPendingResponse) {
+			return input, nil
+		}
 		return nil, err
 	}
 	return input, nil

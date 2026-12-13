@@ -4,6 +4,7 @@ package httpresponse
 // statusCode/header precedence — against a fake host.
 
 import (
+	"errors"
 	"context"
 	"crypto/tls"
 	"net/http"
@@ -54,6 +55,8 @@ func (h *fakeHost) ExecAllowed() bool                                   { return
 func (h *fakeHost) SharedHTTPRouter() nodebase.HTTPRouter               { return nil }
 func (h *fakeHost) HTTPAuthFunc() func(r *http.Request) (string, bool)  { return nil }
 func (h *fakeHost) QueueService() nodebase.QueueService                 { return nil }
+
+var errPlain = errors.New("plain failure")
 
 func newNode(cfg *HTTPResponseConfig, host *fakeHost) *HTTPResponse {
 	return NewHTTPResponse(nodestore.NewNode("r1", "httpResponse"), cfg, host)
@@ -126,5 +129,35 @@ func TestSchemaHeadersUseKeyValueEditor(t *testing.T) {
 	headers := props["headers"].(map[string]interface{})
 	if headers["format"] != "keyvalue" {
 		t.Fatalf("headers should use the key/value editor, got %#v", headers["format"])
+	}
+}
+
+// TestResponseExpiredCorrelationIsBenign pins the Node-RED parity
+// ruling: a response node firing after the correlation was consumed or
+// expired (first response already won, or the client went away) is a
+// silent no-op — not a flow error. Fire-and-forget branches of
+// request-driven flows hit this path normally; erroring flooded the
+// workflow journal with noise.
+func TestResponseExpiredCorrelationIsBenign(t *testing.T) {
+	host := newFakeHost()
+	host.resolveErr = nodebase.ErrNoPendingResponse
+	n := newNode(&HTTPResponseConfig{}, host)
+	msg := nodestore.NewMessage().SetMetadata(map[string]interface{}{"msgId": "m1"})
+	if _, err := n.Execute(context.Background(), msg); err != nil {
+		t.Fatalf("expired correlation should not error, got: %v", err)
+	}
+}
+
+// TestResponseOtherResolveErrorsPropagate guards the flip side: a
+// ResolveResponse failure that is NOT the expired-correlation sentinel
+// stays a node error — real infrastructure problems must not be
+// silently swallowed with the benign case.
+func TestResponseOtherResolveErrorsPropagate(t *testing.T) {
+	host := newFakeHost()
+	host.resolveErr = errPlain
+	n := newNode(&HTTPResponseConfig{}, host)
+	msg := nodestore.NewMessage().SetMetadata(map[string]interface{}{"msgId": "m1"})
+	if _, err := n.Execute(context.Background(), msg); err == nil {
+		t.Fatal("non-correlation resolve error should propagate")
 	}
 }
