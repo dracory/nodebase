@@ -232,20 +232,30 @@ func (d *dateTimeFormat) formatTime(t time.Time) string {
 	t = t.In(d.loc)
 	var b strings.Builder
 	prevTime := false
+	prevDate := false
 	for _, fld := range d.fields {
 		switch fld.kind {
 		case "lit":
 			b.WriteString(fld.value)
 			prevTime = false
+			prevDate = false
 		case "hour", "minute", "second":
 			if prevTime {
 				b.WriteByte(':')
 			}
 			b.WriteString(d.renderComponent(fld.kind, t))
 			prevTime = true
+			prevDate = false
 		default:
+			// ICU en-GB joins adjacent date components with spaces
+			// ("12 Dec 2026"); the comma before the time part is a
+			// literal field emitted by buildFields.
+			if prevDate {
+				b.WriteByte(' ')
+			}
 			b.WriteString(d.renderComponent(fld.kind, t))
 			prevTime = false
+			prevDate = true
 		}
 	}
 	return b.String()
