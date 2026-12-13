@@ -9,7 +9,7 @@ require (
 	github.com/dop251/goja v0.0.0-20261212152308-d06156346660
 	github.com/dracory/llm v1.10.0
 	github.com/dracory/neat v0.64.0
-	github.com/dracory/nodestore v0.20.0
+	github.com/dracory/nodestore v0.20.1
 	github.com/eclipse/paho.mqtt.golang v1.5.2
 	github.com/emersion/go-imap v1.2.1
 	github.com/jlaffaye/ftp v0.2.4
