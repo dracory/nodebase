@@ -12,6 +12,7 @@ require (
 	github.com/dracory/nodestore v0.21.0
 	github.com/eclipse/paho.mqtt.golang v1.5.2
 	github.com/emersion/go-imap v1.2.1
+	github.com/go-sql-driver/mysql v1.11.0
 	github.com/jlaffaye/ftp v0.2.4
 	github.com/jung-kurt/gofpdf/v2 v2.17.3
 	github.com/kentonium3/rrule-go v1.12.1
@@ -34,6 +35,7 @@ require (
 	cloud.google.com/go/iam v1.15.1 // indirect
 	cloud.google.com/go/longrunning v1.5.0 // indirect
 	cloud.google.com/go/vertexai v0.19.0 // indirect
+	filippo.io/edwards25519 v1.2.0 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/clipperhouse/uax29/v2 v2.7.0 // indirect
 	github.com/dlclark/regexp2/v2 v2.14.0 // indirect

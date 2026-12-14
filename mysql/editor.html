@@ -1,0 +1,32 @@
+<script type="text/javascript">
+    RED.nodes.registerType('MySQLdatabase', {
+        category: 'storage',
+        color: '#E6E0F8',
+        defaults: {
+            name: { value: "" },
+            host: { value: "" },
+            port: { value: "3306" },
+            db: { value: "" },
+            tz: { value: "+00:00" },
+            charset: { value: "UTF8" }
+        },
+        inputs: 0,
+        outputs: 0,
+        credentials: {
+            user: { type: 'text' },
+            password: { type: 'password' }
+        }
+    });
+    RED.nodes.registerType('mysql', {
+        category: 'storage',
+        color: '#E6E0F8',
+        defaults: {
+            name: { value: "" },
+            mydb: { value: "" }
+        },
+        inputs: 1,
+        outputs: 1,
+        icon: 'db',
+        label: function () { return this.name || 'mysql'; }
+    });
+</script>

@@ -1,0 +1,16 @@
+<script type="text/javascript">
+    RED.nodes.registerType('feedparse', {
+        category: 'network',
+        color: '#D8BFD8',
+        defaults: {
+            name: { value: "" },
+            url: { value: "" },
+            interval: { value: 15, validate: RED.validators.number() },
+            ignorefirst: { value: false },
+            sendarray: { value: false }
+        },
+        inputs: 1,
+        outputs: 1,
+        icon: 'rss'
+    });
+</script>

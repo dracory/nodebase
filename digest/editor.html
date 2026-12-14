@@ -1,0 +1,29 @@
+<script type="text/javascript">
+    RED.nodes.registerType('digest', {
+        category: 'function',
+        color: '#E6E0F8',
+        defaults: {
+            name: { value: "" },
+            algorithm: { value: "MD5" }
+        },
+        inputs: 1,
+        outputs: 1,
+        icon: "lock",
+        label: function () {
+            return this.name || "digest";
+        }
+    });
+</script>
+
+<script type="text/html" data-template-name="digest">
+    <div class="form-row">
+        <label for="node-input-algorithm"><i class="fa fa-cog"></i> Algorithm</label>
+        <select id="node-input-algorithm">
+            <option value="MD5">MD5</option>
+            <option value="SHA1">SHA1</option>
+            <option value="SHA256">SHA256</option>
+            <option value="SHA384">SHA384</option>
+            <option value="SHA512">SHA512</option>
+        </select>
+    </div>
+</script>
