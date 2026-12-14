@@ -42,7 +42,7 @@ var schema = map[string]interface{}{
 			"title":       "Scope",
 			"enum":        []string{"all", "selected"},
 			"default":     "all",
-			"description": "all: fire when any node's message finishes; selected: only for the listed nodes",
+			"description": "all: fire when any node's message on the same flow finishes; selected: only for the listed nodes",
 		},
 		"nodes": map[string]interface{}{
 			"type":        "string",

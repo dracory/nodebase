@@ -42,7 +42,7 @@ var schema = map[string]interface{}{
 			"title":       "Scope",
 			"enum":        []string{"all", "selected"},
 			"default":     "all",
-			"description": "all: receive status changes from every node; selected: only from the listed nodes",
+			"description": "all: receive status changes from every node on the same flow; selected: only from the listed nodes",
 		},
 		"nodes": map[string]interface{}{
 			"type":        "string",
