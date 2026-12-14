@@ -15,8 +15,8 @@
 package contrib
 
 import (
-	_ "github.com/dracory/nodebase/digest"
-	_ "github.com/dracory/nodebase/feedparse"
-	_ "github.com/dracory/nodebase/mysql"
-	_ "github.com/dracory/nodebase/sqlstringformat"
+	_ "github.com/dracory/nodebase/contrib/digest"
+	_ "github.com/dracory/nodebase/contrib/feedparse"
+	_ "github.com/dracory/nodebase/contrib/mysql"
+	_ "github.com/dracory/nodebase/contrib/sqlstringformat"
 )
