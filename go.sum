@@ -42,6 +42,8 @@ github.com/dop251/goja v0.0.0-20261203221755-2444fb574d84 h1:vNOkjZEHV79cwxNhjvS
 github.com/dop251/goja v0.0.0-20261203221755-2444fb574d84/go.mod h1:L1yoLBco9M3b2Gdh1UZHg+BIePeAdV1bwknaLLxAgoc=
 github.com/dop251/goja v0.0.0-20261212152308-d06156346660 h1:RgcFC8TZMM6ZP3CuNOrA0vsjBMOX4EC8zhTRACk21RA=
 github.com/dop251/goja v0.0.0-20261212152308-d06156346660/go.mod h1:L1yoLBco9M3b2Gdh1UZHg+BIePeAdV1bwknaLLxAgoc=
+github.com/dop251/goja v0.0.0-20261213222414-9017140e7b25 h1:M9a+nz2UuUaKur9zvHnfu88j2PiApCKIIWIVdxThzUc=
+github.com/dop251/goja v0.0.0-20261213222414-9017140e7b25/go.mod h1:L1yoLBco9M3b2Gdh1UZHg+BIePeAdV1bwknaLLxAgoc=
 github.com/dracory/dataobject v1.8.1 h1:SmueGjpWWKA+/prMONgt+i8qOkGy4+RzXwOUVQlwb/A=
 github.com/dracory/dataobject v1.8.1/go.mod h1:R6COTPNDPMBBsIKjBHE+M04K53VUYwzR8vln/FEKqzo=
 github.com/dracory/entitystore v1.26.1 h1:oQSgRe4M/B893O+KLNrgCt+vYxQ4NZuKokZqxPAHBYI=
@@ -58,6 +60,8 @@ github.com/dracory/nodestore v0.20.0 h1:zU05C44n/34YzkhbidWYobglSfZAZ4pjPZj0X6y4
 github.com/dracory/nodestore v0.20.0/go.mod h1:FptspV5qJd3DK5xH7AkfIik425Vz2xaVqRJLJCcjX84=
 github.com/dracory/nodestore v0.20.1 h1:nBfqTjIsgJLVxgOGjhm8KdT6cfUfZfRpMneQgIMqGeU=
 github.com/dracory/nodestore v0.20.1/go.mod h1:FptspV5qJd3DK5xH7AkfIik425Vz2xaVqRJLJCcjX84=
+github.com/dracory/nodestore v0.21.0 h1:w1Ho4Y53AfbO3Qt01HbBqh1Irn5XevC27BlksSxVprw=
+github.com/dracory/nodestore v0.21.0/go.mod h1:FptspV5qJd3DK5xH7AkfIik425Vz2xaVqRJLJCcjX84=
 github.com/dromara/carbon/v2 v2.7.2 h1:Rih5G1b7QK8SKw1VrvISpqAglKtOCAWpXU8qBaaYQ+c=
 github.com/dromara/carbon/v2 v2.7.2/go.mod h1:GHBwozp4XxEhCri2PaInUwMi7C2QwqulfFjxC0qx6TA=
 github.com/dustin/go-humanize v1.1.0 h1:dbKTrvD0klcbBV/h4AWJdMuZogJACoMlvWIWZ5b2xWg=
@@ -108,6 +112,8 @@ github.com/google/pprof v0.0.0-20261202234627-4b15199a2382 h1:zfxO3oPYxJ13GK9I2F
 github.com/google/pprof v0.0.0-20261202234627-4b15199a2382/go.mod h1:yUo1AMMpsPIDFGuwDK8nLcf8+vvAd5l2O6JDZ6hpwrM=
 github.com/google/pprof v0.0.0-20261211224611-a146631e369a h1:706RKqs4Z57b82IJyiPmZLhIQqPIp8ZxR1lWGkuolg4=
 github.com/google/pprof v0.0.0-20261211224611-a146631e369a/go.mod h1:yUo1AMMpsPIDFGuwDK8nLcf8+vvAd5l2O6JDZ6hpwrM=
+github.com/google/pprof v0.0.0-20261213200306-ca7c90aa472b h1:G+b90VS1nyca4ZPJMNtUHO9VEue9bFx0pa90Diwj8Ac=
+github.com/google/pprof v0.0.0-20261213200306-ca7c90aa472b/go.mod h1:yUo1AMMpsPIDFGuwDK8nLcf8+vvAd5l2O6JDZ6hpwrM=
 github.com/google/s2a-go v0.1.11 h1:7v1V1TraNGP63WptsAkNqr2w8jgm4vM6A6qx6Lsw9iM=
 github.com/google/s2a-go v0.1.11/go.mod h1:pz4tyvwXvJLLbyrkh6FW1eS2zPUXMaTmyNhYtyP2tNw=
 github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=

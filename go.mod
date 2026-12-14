@@ -6,10 +6,10 @@ require (
 	github.com/carlos7ags/folio v0.11.0
 	github.com/cbroglie/mustache v1.4.2
 	github.com/coder/websocket v1.8.16
-	github.com/dop251/goja v0.0.0-20261212152308-d06156346660
+	github.com/dop251/goja v0.0.0-20261213222414-9017140e7b25
 	github.com/dracory/llm v1.10.0
 	github.com/dracory/neat v0.64.0
-	github.com/dracory/nodestore v0.20.1
+	github.com/dracory/nodestore v0.21.0
 	github.com/eclipse/paho.mqtt.golang v1.5.2
 	github.com/emersion/go-imap v1.2.1
 	github.com/jlaffaye/ftp v0.2.4
@@ -48,7 +48,7 @@ require (
 	github.com/go-sourcemap/sourcemap v2.1.4+incompatible // indirect
 	github.com/goccy/go-json v0.12.0 // indirect
 	github.com/google/go-cmp v0.7.0 // indirect
-	github.com/google/pprof v0.0.0-20261211224611-a146631e369a // indirect
+	github.com/google/pprof v0.0.0-20261213200306-ca7c90aa472b // indirect
 	github.com/google/s2a-go v0.1.11 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/googleapis/enterprise-certificate-proxy v0.3.26 // indirect
