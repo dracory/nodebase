@@ -22,7 +22,7 @@ func init() {
 			Description: "Formats a SQL query string with values taken from message properties (port of node-red-contrib-sqlstring)",
 			Icon:        "db",
 			Category:    "function",
-			Set:         "kuikie",
+			Set:         "contrib",
 			Schema: map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{

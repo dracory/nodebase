@@ -39,7 +39,7 @@ func init() {
 			Description: "Polls an RSS/Atom feed and emits one message per new item (port of node-red-node-feedparser)",
 			Icon:        "rss",
 			Category:    "network",
-			Set:         "kuikie",
+			Set:         "contrib",
 			Schema: map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{

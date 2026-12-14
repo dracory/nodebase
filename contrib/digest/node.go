@@ -29,7 +29,7 @@ func init() {
 			Description: "Creates a hex hash digest of the message payload (port of node-red-contrib-crypto-js-dynamic digest)",
 			Icon:        "lock",
 			Category:    "function",
-			Set:         "kuikie",
+			Set:         "contrib",
 			Schema: map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{
