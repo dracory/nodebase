@@ -9,7 +9,7 @@ require (
 	github.com/dop251/goja v0.0.0-20261213222414-9017140e7b25
 	github.com/dracory/llm v1.10.0
 	github.com/dracory/neat v0.64.0
-	github.com/dracory/nodestore v0.23.0
+	github.com/dracory/nodestore v0.24.0
 	github.com/eclipse/paho.mqtt.golang v1.5.2
 	github.com/emersion/go-imap v1.2.1
 	github.com/go-sql-driver/mysql v1.11.0
@@ -40,7 +40,7 @@ require (
 	github.com/clipperhouse/uax29/v2 v2.7.0 // indirect
 	github.com/dlclark/regexp2/v2 v2.14.0 // indirect
 	github.com/dracory/dataobject v1.8.1 // indirect
-	github.com/dracory/entitystore v1.27.3 // indirect
+	github.com/dracory/entitystore v1.27.4 // indirect
 	github.com/dromara/carbon/v2 v2.7.2 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/emersion/go-sasl v0.0.0-20241020182733-b788ff22d5a6 // indirect
