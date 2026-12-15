@@ -9,7 +9,7 @@ require (
 	github.com/dop251/goja v0.0.0-20261213222414-9017140e7b25
 	github.com/dracory/llm v1.10.0
 	github.com/dracory/neat v0.64.0
-	github.com/dracory/nodestore v0.24.0
+	github.com/dracory/nodestore v0.24.2
 	github.com/eclipse/paho.mqtt.golang v1.5.2
 	github.com/emersion/go-imap v1.2.1
 	github.com/go-sql-driver/mysql v1.11.0
