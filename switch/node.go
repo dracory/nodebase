@@ -202,7 +202,7 @@ func init() {
 			Type:        "switch",
 			Name:        "Switch",
 			Description: "Routes the message to one of several outputs based on rules",
-			Icon:        "code-branch",
+			Icon:        "random",
 			Category:    "Flow Control",
 			Set:         "core",
 			Schema:      schema,

@@ -20,7 +20,7 @@ func init() {
 			Type:        "sqlstring-format",
 			Name:        "SQL String Format",
 			Description: "Formats a SQL query string with values taken from message properties (port of node-red-contrib-sqlstring)",
-			Icon:        "db",
+			Icon:        "database",
 			Category:    "function",
 			Set:         "contrib",
 			Schema: map[string]interface{}{
