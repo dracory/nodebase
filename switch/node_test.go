@@ -206,3 +206,131 @@ func TestSwitchJSONataValueType(t *testing.T) {
 		t.Fatalf("6 should not equal 6-1: %v", ports)
 	}
 }
+
+// TestSwitchNodePropertyInheritance covers the Node-RED parity model:
+// the dialog edits one node-level property, so a rule with an empty
+// property inherits it (with its scope) at construction time.
+func TestSwitchNodePropertyInheritance(t *testing.T) {
+	n := newNode(&SwitchConfig{
+		Property:     "uri[0]",
+		PropertyType: "message",
+		Rules: []nodebase.SwitchRule{
+			{Op: "empty"},
+			{Op: "else"},
+		},
+	})
+	if n.config.Rules[0].Property != "uri[0]" {
+		t.Fatalf("rule without property should inherit the node-level one, got %q", n.config.Rules[0].Property)
+	}
+	if n.config.Rules[0].PropertyType != "msg" {
+		t.Fatalf("rule should inherit the node-level property scope canonicalized to msg, got %q", n.config.Rules[0].PropertyType)
+	}
+	// Routing proof: empty uri[0] routes to output_1, non-empty to output_2 (else).
+	ports := n.SelectPorts(msg(map[string]interface{}{"uri": []interface{}{""}}), nil)
+	if len(ports) != 1 || ports[0] != "output_1" {
+		t.Fatalf("empty uri[0] should route to output_1: %v", ports)
+	}
+	ports = n.SelectPorts(msg(map[string]interface{}{"uri": []interface{}{"home"}}), nil)
+	if len(ports) != 1 || ports[0] != "output_2" {
+		t.Fatalf("non-empty uri[0] should route to the else port output_2: %v", ports)
+	}
+}
+
+// TestSwitchNodePropertyInheritanceRespectsRuleProperty: a rule that
+// carries its own property keeps it — imported Node-RED rules carry
+// per-rule p/pt which must win over the node-level default.
+func TestSwitchNodePropertyInheritanceRespectsRuleProperty(t *testing.T) {
+	n := newNode(&SwitchConfig{
+		Property: "uri[0]",
+		Rules: []nodebase.SwitchRule{
+			{Property: "v", Op: "eq", Value: "1"},
+		},
+	})
+	if n.config.Rules[0].Property != "v" {
+		t.Fatalf("rule property must not be overwritten: %q", n.config.Rules[0].Property)
+	}
+}
+
+// TestSwitchSchemaNodeREDParity guards the schema shape the editor
+// renders: node-level property typed-input first, operator rows with
+// Node-RED labels and no per-row property, human mode labels, the
+// repair flag exposed, and no standalone otherwise checkbox.
+func TestSwitchSchemaNodeREDParity(t *testing.T) {
+	props, ok := schema["properties"].(map[string]interface{})
+	if !ok {
+		t.Fatal("schema has no properties map")
+	}
+
+	// No standalone otherwise key — Node-RED models the catch-all as a
+	// rule row with the "otherwise" operator.
+	if _, has := props["otherwise"]; has {
+		t.Fatal("schema must not expose the legacy otherwise boolean; use the else operator row")
+	}
+
+	prop, ok := props["property"].(map[string]interface{})
+	if !ok {
+		t.Fatal("schema missing node-level property")
+	}
+	if prop["format"] != "typedinput" || prop["typeField"] != "propertyType" {
+		t.Fatalf("property must be a typedinput writing propertyType, got %v/%v", prop["format"], prop["typeField"])
+	}
+
+	repair, ok := props["repair"].(map[string]interface{})
+	if !ok {
+		t.Fatal("schema missing the repair flag (recreate message sequences)")
+	}
+	if repair["type"] != "boolean" {
+		t.Fatalf("repair must be a boolean checkbox, got %v", repair["type"])
+	}
+
+	// Operator rows: labels and order follow Node-RED; no per-row
+	// property sub-field.
+	rules := props["rules"].(map[string]interface{})
+	items := rules["items"].(map[string]interface{})
+	itemProps := items["properties"].(map[string]interface{})
+	if _, has := itemProps["property"]; has {
+		t.Fatal("rule rows must not repeat the property — it is node-level in Node-RED")
+	}
+	op := itemProps["op"].(map[string]interface{})
+	opts, ok := op["options"].([]map[string]interface{})
+	if !ok || len(opts) == 0 {
+		t.Fatal("op must carry rich options with Node-RED labels")
+	}
+	labels := map[string]string{}
+	for _, o := range opts {
+		labels[o["value"].(string)] = o["title"].(string)
+	}
+	for value, want := range map[string]string{
+		"eq": "==", "empty": "is empty", "nempty": "is not empty",
+		"btwn": "between", "else": "otherwise", "regex": "matches regex",
+	} {
+		if labels[value] != want {
+			t.Fatalf("op %q label = %q, want %q", value, labels[value], want)
+		}
+	}
+
+	// "is empty"/"is not empty" are value-less operators.
+	value := itemProps["value"].(map[string]interface{})
+	hideWhen := value["hideWhen"].(map[string]interface{})
+	in := hideWhen["in"].([]string)
+	found := false
+	for _, opv := range in {
+		if opv == "empty" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("value must be hidden for the empty operator, hideWhen.in = %v", in)
+	}
+
+	// Mode carries Node-RED's human labels.
+	mode := props["mode"].(map[string]interface{})
+	mopts := mode["options"].([]map[string]interface{})
+	mlabels := map[string]string{}
+	for _, o := range mopts {
+		mlabels[o["value"].(string)] = o["title"].(string)
+	}
+	if mlabels["first"] != "stopping after first match" || mlabels["all"] != "checking all rules" {
+		t.Fatalf("mode labels wrong: %v", mlabels)
+	}
+}

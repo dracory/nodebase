@@ -213,28 +213,63 @@ func init() {
 }
 
 // schema is the JSON schema the editor serves for the switch node.
+// The layout mirrors Node-RED's switch edit dialog: one node-level
+// property typed-input on top, then the ordered rule rows (operator +
+// comparison values only — every rule evaluates the same property),
+// then the evaluation mode and the sequence-repair flag. The legacy
+// "otherwise" boolean stays in the runtime config for backward
+// compatibility but is no longer in the form: Node-RED models the
+// catch-all as a rule row with the "otherwise" operator (op "else").
 var schema = map[string]interface{}{
 	"type": "object",
 	"properties": map[string]interface{}{
+		"property": map[string]interface{}{
+			"type":            "string",
+			"title":           "Property",
+			"format":          "typedinput",
+			"typeField":       "propertyType",
+			"typedInputTypes": []string{"message", "flow", "global", "jsonata"},
+			"default":         "payload",
+			"defaultType":     "message",
+			"order":           1,
+			"description":     "The value every rule evaluates — a dotted path into the message (msg.), flow or global context, or a JSONata expression",
+		},
 		"rules": map[string]interface{}{
-			"type":        "array",
-			"title":       "Rules",
-			"description": "Ordered list of rules, each {property, op, value}. Property is a dotted path into the payload; rule i routes to output_{i+1}.",
+			"type":          "array",
+			"title":         "Rules",
+			"description":   "Ordered list of rules; rule i routes to output_{i+1}. Rules without their own property evaluate the node-level property above.",
+			"order":         2,
+			"rowIndexBadge": true,
 			"items": map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{
-					"property": map[string]string{
-						"type":  "string",
-						"title": "Property",
-					},
 					"op": map[string]interface{}{
-						"type": "string",
-						"enum": []string{
-							"eq", "neq", "gt", "lt", "lte", "gte",
-							"contains", "empty", "nempty", "regex", "istype",
-							"true", "false", "null", "nnull", "else",
-							"btwn", "hask", "head", "tail", "index",
-							"jsonata_exp",
+						"type":    "string",
+						"default": "eq",
+						// Node-RED operator order and labels.
+						"options": []map[string]interface{}{
+							{"value": "eq", "title": "=="},
+							{"value": "neq", "title": "!="},
+							{"value": "lt", "title": "<"},
+							{"value": "lte", "title": "<="},
+							{"value": "gt", "title": ">"},
+							{"value": "gte", "title": ">="},
+							{"value": "btwn", "title": "between"},
+							{"value": "contains", "title": "contains"},
+							{"value": "regex", "title": "matches regex"},
+							{"value": "true", "title": "is true"},
+							{"value": "false", "title": "is false"},
+							{"value": "null", "title": "is null"},
+							{"value": "nnull", "title": "is not null"},
+							{"value": "empty", "title": "is empty"},
+							{"value": "nempty", "title": "is not empty"},
+							{"value": "istype", "title": "is of type"},
+							{"value": "hask", "title": "has key"},
+							{"value": "head", "title": "head"},
+							{"value": "tail", "title": "tail"},
+							{"value": "index", "title": "index within"},
+							{"value": "jsonata_exp", "title": "JSONata expression"},
+							{"value": "else", "title": "otherwise"},
 						},
 					},
 					"value": map[string]interface{}{
@@ -246,7 +281,7 @@ var schema = map[string]interface{}{
 						// Value-less ops take no comparison value.
 						"hideWhen": map[string]interface{}{
 							"key": "op",
-							"in":  []string{"true", "false", "null", "nnull", "nempty", "else"},
+							"in":  []string{"true", "false", "null", "nnull", "empty", "nempty", "else"},
 						},
 					},
 					"value2": map[string]interface{}{
@@ -265,17 +300,22 @@ var schema = map[string]interface{}{
 			},
 		},
 		"mode": map[string]interface{}{
-			"type":        "string",
-			"title":       "Mode",
-			"enum":        []string{"first", "all"},
+			"type":  "string",
+			"title": "Mode",
+			"options": []map[string]interface{}{
+				{"value": "all", "title": "checking all rules"},
+				{"value": "first", "title": "stopping after first match"},
+			},
 			"default":     "first",
-			"description": "first: route to the first matching output only; all: route to every matching output",
+			"order":       3,
+			"description": "checking all rules: route to every matching output; stopping after first match: route to the first matching output only",
 		},
-		"otherwise": map[string]interface{}{
+		"repair": map[string]interface{}{
 			"type":        "boolean",
-			"title":       "Otherwise Port",
+			"title":       "recreate message sequences",
 			"default":     false,
-			"description": "Adds a port after the last rule output that receives messages matching no rule",
+			"order":       4,
+			"description": "Buffer a split message sequence until complete, then re-emit each output's subset with repaired parts indexes",
 		},
 	},
 }
@@ -283,7 +323,12 @@ var schema = map[string]interface{}{
 // SwitchConfig holds configuration for the switch node
 type SwitchConfig struct {
 	Rules []nodebase.SwitchRule `json:"rules"`
-	Mode  string                `json:"mode"` // first | all (default "first")
+	// Property is the node-level subject every rule evaluates (Node-RED
+	// parity: the dialog edits one property, not one per rule). Rules
+	// with an empty property inherit it in NewSwitchNode.
+	Property     string `json:"property"`
+	PropertyType string `json:"propertyType"`
+	Mode         string `json:"mode"` // first | all (default "first")
 	// Otherwise adds a dedicated port after the last rule output; a
 	// message matching no rule is routed there (Node-RED "otherwise").
 	Otherwise bool `json:"otherwise"`
@@ -310,6 +355,15 @@ type SwitchNode struct {
 // it, rules reading flow/global context or env vars simply miss.
 func NewSwitchNode(node nodestore.NodeInterface, config *SwitchConfig, host ...nodebase.NodeHost) *SwitchNode {
 	for i := range config.Rules {
+		// Node-RED parity: rules evaluate the node-level property.
+		// A rule with an empty property inherits it (with its scope);
+		// rules that carry their own keep them untouched.
+		if config.Rules[i].Property == "" && config.Property != "" {
+			config.Rules[i].Property = config.Property
+			if config.Rules[i].PropertyType == "" {
+				config.Rules[i].PropertyType = config.PropertyType
+			}
+		}
 		config.Rules[i].PropertyType = nodebase.NormalizePropertyScope(config.Rules[i].PropertyType)
 		config.Rules[i].ValueType = nodebase.NormalizeValueType(config.Rules[i].ValueType)
 		config.Rules[i].Value2Type = nodebase.NormalizeValueType(config.Rules[i].Value2Type)
