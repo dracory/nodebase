@@ -777,6 +777,9 @@ func (n *DelayNode) putRateWindow(ctx context.Context, service nodebase.TimerSer
 }
 
 func (n *DelayNode) putRateMessageTimer(ctx context.Context, service nodebase.TimerService, key string, input nodestore.MessageInterface, kind string, due time.Time, interval time.Duration) error {
+	if service == nil {
+		return nil
+	}
 	if input.GetID() == "" {
 		input.SetID(nodebase.GenerateID())
 	}
