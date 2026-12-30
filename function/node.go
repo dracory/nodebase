@@ -330,6 +330,10 @@ type FunctionNode struct {
 	// critical section — a send after it goes straight to the queue.
 	sendMu    sync.Mutex
 	asyncMode atomic.Bool
+	// ephemeralTraversal latches the incoming message's request-scoped
+	// durability hint for this execution so async node.send callbacks
+	// (setTimeout, after dispatch) can re-stamp rebuilt payloads.
+	ephemeralTraversal atomic.Bool
 	// sess is this run's script session (VM owner for timers).
 	sess *scriptSession
 	// st caches the state resolved in Activate — Stop must use this
@@ -360,6 +364,7 @@ func (n *FunctionNode) Execute(ctx context.Context, input nodestore.MessageInter
 	state := n.state()
 	if input != nil {
 		n.inputID = input.GetID()
+		n.ephemeralTraversal.Store(nodebase.PayloadEphemeralTraversal(input))
 	}
 
 	// Node-RED queues messages while async setup is in flight — wait
@@ -484,7 +489,7 @@ func (n *FunctionNode) Execute(ctx context.Context, input nodestore.MessageInter
 		}
 	}
 
-	return n.dispatch()
+	return n.dispatch(input)
 }
 
 // SelectPorts restricts outgoing edges to the ports that received a
@@ -500,7 +505,7 @@ func (n *FunctionNode) SelectPorts(input, output nodestore.MessageInterface) []s
 // propagates before the next — and Execute returns nil. Hosts without
 // a running flow (unit tests) fall back to the legacy split: the
 // first send on the lowest-indexed port returns and the rest Emit.
-func (n *FunctionNode) dispatch() (nodestore.MessageInterface, error) {
+func (n *FunctionNode) dispatch(input nodestore.MessageInterface) (nodestore.MessageInterface, error) {
 	// Flip asyncMode under sendMu so a timer callback's node.send that
 	// raced the end of the run lands either in n.sends (handled here)
 	// or the async path — never appended after this read.
@@ -509,6 +514,17 @@ func (n *FunctionNode) dispatch() (nodestore.MessageInterface, error) {
 	n.asyncMode.Store(true)
 	if len(n.sends) == 0 {
 		return nil, nil // drop
+	}
+
+	// The JS export rebuilt the message and dropped the request-scoped
+	// traversal hint — re-stamp it on every send so downstream
+	// traversals seeded from these payloads stay ephemeral (A1:
+	// propagation is engine-side, never trusted to node metadata).
+	ephemeral := nodebase.PayloadEphemeralTraversal(input)
+	for i := range n.sends {
+		if ephemeral {
+			nodebase.StampEphemeralTraversal(n.sends[i].msg)
+		}
 	}
 
 	firstByPort := map[int]int{} // port index → sends index of first msg
@@ -625,6 +641,13 @@ func (n *FunctionNode) handleSend(v interface{}) {
 	n.sendMu.Unlock()
 	if !async {
 		return
+	}
+	// Async sends bypass dispatch: re-stamp the request-scoped hint
+	// here too so timer-driven emissions keep the ephemeral scope.
+	if n.ephemeralTraversal.Load() {
+		for i := range sends {
+			nodebase.StampEphemeralTraversal(sends[i].msg)
+		}
 	}
 	workflow, ok := nodebase.ExecutionWorkflow(n.host, n.workflowID)
 	if !ok || workflow == nil {

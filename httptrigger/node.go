@@ -336,6 +336,12 @@ func (n *HTTPTrigger) handleRequest(w http.ResponseWriter, r *http.Request) {
 		"body":       requestData,
 	}
 
+	// Request-scoped traversal: the HTTP client is gone on failure, so
+	// durable inbox rows buy nothing for the response path. The runner
+	// latches the ephemeral scope from this hint; durable-required node
+	// types (db, exec, file, …) still persist their own hops.
+	nodebase.StampEphemeralTraversal(payload)
+
 	// Inject the payload into the running workflow; a downstream
 	// httpResponse node answers the request via its message channel
 	msgID, ch, err := n.host.InjectMessage(n.workflowID, n.GetID(), payload)
