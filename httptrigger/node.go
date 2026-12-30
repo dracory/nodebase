@@ -79,6 +79,10 @@ var schema = map[string]interface{}{
 			"type":        "string",
 			"default":     "/trigger",
 			"description": "URL path (\":\" segments become route params). listener \"main\": avoid /api, /editor, /dashboard and other admin prefixes — they are reserved",
+			// Node-RED's "http in" spells this field "url"; adopt its
+			// value into the form and drop the legacy key on save.
+			"fallbackKey": "url",
+			"dropKeys":    []string{"url"},
 		},
 		"port": map[string]interface{}{
 			"type":        "integer",

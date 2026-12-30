@@ -53,6 +53,10 @@ var schema = map[string]interface{}{
 			"title":       "Path",
 			"description": "Endpoint path that accepts websocket upgrades",
 			"default":     "/ws",
+			// Node-RED's "websocket in" spells this field "url"; adopt
+			// its value into the form and drop the legacy key on save.
+			"fallbackKey": "url",
+			"dropKeys":    []string{"url"},
 		},
 		"port": map[string]interface{}{
 			"type":        "integer",
