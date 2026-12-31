@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/dracory/nodebase"
 	nodestore "github.com/dracory/nodestore"
 )
 
@@ -66,5 +67,26 @@ func TestExecuteDefaultOutField(t *testing.T) {
 	}
 	if got := out.GetMetadata()["topic"]; got != "SELECT 1" {
 		t.Fatalf("topic = %v", got)
+	}
+}
+
+func TestSchemaQueryUsesSQLCodeEditor(t *testing.T) {
+	schema, ok := nodebase.NodeSchemaFor("sqlstring-format")
+	if !ok {
+		t.Fatal("sqlstring-format schema not registered")
+	}
+	props, ok := schema["properties"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("schema properties missing or wrong shape: %#v", schema["properties"])
+	}
+	query, ok := props["query"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("query property missing or wrong shape: %#v", props["query"])
+	}
+	if query["format"] != "code" {
+		t.Fatalf("query should use the code editor, got %#v", query["format"])
+	}
+	if query["codeMode"] != "sql" {
+		t.Fatalf("query code editor should use SQL highlighting, got %#v", query["codeMode"])
 	}
 }

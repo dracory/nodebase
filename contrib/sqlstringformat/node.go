@@ -28,6 +28,8 @@ func init() {
 				"properties": map[string]interface{}{
 					"query": map[string]interface{}{
 						"type":        "string",
+						"format":      "code",
+						"codeMode":    "sql",
 						"title":       "Query",
 						"description": "SQL query with ? placeholders",
 					},

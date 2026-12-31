@@ -62,12 +62,16 @@ github.com/dracory/entitystore v1.28.0 h1:VEi+tPulURXEwQNPvM4qbagfFu6kwKhKx+6voC
 github.com/dracory/entitystore v1.28.0/go.mod h1:Ufh4u5WQo1L//o6JKkNqhn9ECDaJzjxrRMBKV2xEK1E=
 github.com/dracory/entitystore v1.28.1 h1:s4L4squcjcFbAsMhXs9ko3N25Tf4CH52VepU8xV3lGY=
 github.com/dracory/entitystore v1.28.1/go.mod h1:3q4nJNuQY4etXZnYx7lp6/fVdFJX70rhdrkD7u676ow=
+github.com/dracory/entitystore v1.28.2 h1:jLkZNF8K2cWcxM44TUAseQMpSakkQNVrJZB1U/JhXPA=
+github.com/dracory/entitystore v1.28.2/go.mod h1:ekf9xo8CjxWsdjhX9DQl9SG5EQuoXIHxXCxOZbxMMzM=
 github.com/dracory/llm v1.10.0 h1:k7jhSat3rchWi8rbo4NdVvQxZKIzsIzoHMsbEGCnblI=
 github.com/dracory/llm v1.10.0/go.mod h1:4o6jHPVlBCfhs8mUoZ42IEUrClL9l4883+pIT3VxzxE=
 github.com/dracory/neat v0.64.0 h1:3FFfFlOfNgd0PflrgM5/FqlpDytvXH6FLgz85OOCo0U=
 github.com/dracory/neat v0.64.0/go.mod h1:UXvxqury++bQeOxCYrhn3aecITIrz5G+Q6H6s890mTk=
 github.com/dracory/neat v0.67.0 h1:Iea7IDFFvsjum6XaQeXvpkLrt2xeKyWQQwgWo0NVMyM=
 github.com/dracory/neat v0.67.0/go.mod h1:kd+rJzYAm+p0KjfhNErVqP8GIvoqCdCMDpX4aMHLyig=
+github.com/dracory/neat v0.68.0 h1:2r7oJlbQ+E5EGkRxe6ajcyQVpWc3/iYncfSTDH04vPU=
+github.com/dracory/neat v0.68.0/go.mod h1:kd+rJzYAm+p0KjfhNErVqP8GIvoqCdCMDpX4aMHLyig=
 github.com/dracory/nodestore v0.25.0 h1:TgU22crgDT70A5aWg119nJfkD/cYVjZ+sgG6jINpOJQ=
 github.com/dracory/nodestore v0.25.0/go.mod h1:kw2sccZstDkOUUONFn8bXKCgW2xXmsaHL/oU9Iidc14=
 github.com/dracory/nodestore v0.26.0 h1:OCbeHvIFX0YJlKMIgPjHeCmhP6FC3KoXRY9pIJHk3Ug=
@@ -78,6 +82,8 @@ github.com/dracory/nodestore v0.28.0 h1:I9gGIRvqhGPYf7liT2vMqnDaaP7HCE03fArA1qKp
 github.com/dracory/nodestore v0.28.0/go.mod h1:TdAx8l2YMb0jhzyM2CYXg2WoULIjM9t0jPHkDIjsCfw=
 github.com/dracory/nodestore v0.29.0 h1:lkV4IJziBWmXb/jhbHc90gR9WnWSv/0fNMUPl5djZwk=
 github.com/dracory/nodestore v0.29.0/go.mod h1:TdAx8l2YMb0jhzyM2CYXg2WoULIjM9t0jPHkDIjsCfw=
+github.com/dracory/nodestore v0.30.0 h1:2wHQyAlBMITXIvs33l6x5h4rl3CQyXScFxTyFaK8afo=
+github.com/dracory/nodestore v0.30.0/go.mod h1:9wPCTY6RrV0a50ZsH6k+CB5c6i0ZCtuIqFAUscSKlAI=
 github.com/dromara/carbon/v2 v2.7.2 h1:Rih5G1b7QK8SKw1VrvISpqAglKtOCAWpXU8qBaaYQ+c=
 github.com/dromara/carbon/v2 v2.7.2/go.mod h1:GHBwozp4XxEhCri2PaInUwMi7C2QwqulfFjxC0qx6TA=
 github.com/dromara/carbon/v2 v2.7.3 h1:V4rvWPc8TDS6cJsDz5h2GxfVg6tM5w3JNZisNLrnnlc=
