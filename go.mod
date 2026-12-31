@@ -6,10 +6,10 @@ require (
 	github.com/carlos7ags/folio v0.11.1
 	github.com/cbroglie/mustache v1.4.2
 	github.com/coder/websocket v1.8.17
-	github.com/dop251/goja v0.0.0-20261229123615-bc4beeab621b
+	github.com/dop251/goja v0.0.0-20261230221936-7d7fc5d13c9e
 	github.com/dracory/llm v1.10.0
-	github.com/dracory/neat v0.64.0
-	github.com/dracory/nodestore v0.28.0
+	github.com/dracory/neat v0.67.0
+	github.com/dracory/nodestore v0.29.0
 	github.com/eclipse/paho.mqtt.golang v1.5.2
 	github.com/emersion/go-imap v1.2.1
 	github.com/go-sql-driver/mysql v1.11.0
@@ -50,7 +50,7 @@ require (
 	github.com/go-sourcemap/sourcemap v2.1.4+incompatible // indirect
 	github.com/goccy/go-json v0.12.0 // indirect
 	github.com/google/go-cmp v0.7.0 // indirect
-	github.com/google/pprof v0.0.0-20261229172543-bc282936bd86 // indirect
+	github.com/google/pprof v0.0.0-20261230204839-d7239a2d8d7f // indirect
 	github.com/google/s2a-go v0.1.11 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/googleapis/enterprise-certificate-proxy v0.3.26 // indirect
@@ -61,6 +61,7 @@ require (
 	github.com/mattn/go-isatty v0.0.24 // indirect
 	github.com/mattn/go-runewidth v0.0.34 // indirect
 	github.com/ncruces/go-strftime v1.3.0 // indirect
+	github.com/redis/go-redis/v9 v9.24.1 // indirect
 	github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec // indirect
 	github.com/samber/lo v1.53.0 // indirect
 	github.com/sashabaranov/go-openai v1.44.0 // indirect
@@ -73,6 +74,7 @@ require (
 	go.opentelemetry.io/otel/log v1.48.0 // indirect
 	go.opentelemetry.io/otel/metric v1.48.0 // indirect
 	go.opentelemetry.io/otel/trace v1.48.0 // indirect
+	go.uber.org/atomic v1.12.0 // indirect
 	go.yaml.in/yaml/v3 v3.0.6 // indirect
 	golang.org/x/exp v0.0.0-20261221221335-b60be12c2001 // indirect
 	golang.org/x/image v0.49.0 // indirect
