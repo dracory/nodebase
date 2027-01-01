@@ -6,7 +6,7 @@ require (
 	github.com/carlos7ags/folio v0.11.1
 	github.com/cbroglie/mustache v1.4.2
 	github.com/coder/websocket v1.8.17
-	github.com/dop251/goja v0.0.0-20270101223229-d7dc9c6c7c9a
+	github.com/dop251/goja v0.0.0-20270101231357-97d0645ce1c5
 	github.com/dracory/llm v1.10.0
 	github.com/dracory/neat v0.71.0
 	github.com/dracory/nodestore v0.38.0

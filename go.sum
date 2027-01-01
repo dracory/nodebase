@@ -48,6 +48,8 @@ github.com/dop251/goja v0.0.0-20270101154749-7afbd42b7bb6 h1:w3awpsiPuSi85n3G32Y
 github.com/dop251/goja v0.0.0-20270101154749-7afbd42b7bb6/go.mod h1:ZaV6lqklXZPjpirFUQxR/hRDHNY+nl5JQF4b2is8JZ4=
 github.com/dop251/goja v0.0.0-20270101223229-d7dc9c6c7c9a h1:N5gS03cG70+8JY/ekR8SX83JKTy6C+/fpvS6ffHvFmc=
 github.com/dop251/goja v0.0.0-20270101223229-d7dc9c6c7c9a/go.mod h1:ZaV6lqklXZPjpirFUQxR/hRDHNY+nl5JQF4b2is8JZ4=
+github.com/dop251/goja v0.0.0-20270101231357-97d0645ce1c5 h1:It+AExv5P/KLrUw9wQ3o5qBjF/VY2bg98Bn8zBQxtHE=
+github.com/dop251/goja v0.0.0-20270101231357-97d0645ce1c5/go.mod h1:ZaV6lqklXZPjpirFUQxR/hRDHNY+nl5JQF4b2is8JZ4=
 github.com/dracory/dataobject v1.8.1 h1:SmueGjpWWKA+/prMONgt+i8qOkGy4+RzXwOUVQlwb/A=
 github.com/dracory/dataobject v1.8.1/go.mod h1:R6COTPNDPMBBsIKjBHE+M04K53VUYwzR8vln/FEKqzo=
 github.com/dracory/entitystore v1.29.2 h1:FK42VsgnXuDY/zKhkmjMrwU3S0gDQhPoLf0Lj3ifdA8=
