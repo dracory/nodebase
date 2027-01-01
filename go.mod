@@ -6,10 +6,10 @@ require (
 	github.com/carlos7ags/folio v0.11.1
 	github.com/cbroglie/mustache v1.4.2
 	github.com/coder/websocket v1.8.17
-	github.com/dop251/goja v0.0.0-20270101154749-7afbd42b7bb6
+	github.com/dop251/goja v0.0.0-20270101223229-d7dc9c6c7c9a
 	github.com/dracory/llm v1.10.0
 	github.com/dracory/neat v0.71.0
-	github.com/dracory/nodestore v0.37.0
+	github.com/dracory/nodestore v0.38.0
 	github.com/eclipse/paho.mqtt.golang v1.5.2
 	github.com/emersion/go-imap v1.2.1
 	github.com/go-sql-driver/mysql v1.11.0
@@ -41,7 +41,7 @@ require (
 	filippo.io/edwards25519 v1.2.0 // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/clipperhouse/uax29/v2 v2.7.0 // indirect
-	github.com/dlclark/regexp2/v2 v2.19.0 // indirect
+	github.com/dlclark/regexp2/v2 v2.20.0 // indirect
 	github.com/dracory/dataobject v1.8.1 // indirect
 	github.com/dracory/entitystore v1.29.2 // indirect
 	github.com/dromara/carbon/v2 v2.7.3 // indirect
