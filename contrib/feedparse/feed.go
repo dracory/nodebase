@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/mmcdole/gofeed"
 	"github.com/mmcdole/gofeed/atom"
@@ -16,6 +17,9 @@ import (
 	"github.com/mmcdole/gofeed/rss"
 	xpp "github.com/mmcdole/goxpp/v2"
 	"golang.org/x/net/html/charset"
+	textencoding "golang.org/x/text/encoding"
+	textunicode "golang.org/x/text/encoding/unicode"
+	"golang.org/x/text/transform"
 )
 
 // feedDocument mirrors the JSON shape produced by the contrib's
@@ -183,7 +187,9 @@ func mapFeed(feed *gofeed.Feed, metaType string, mediaItems [][]feedMedia) feedD
 		if feed.FeedType == "atom" && itemIndex < len(atomEntries) && atomEntries[itemIndex] != nil {
 			entry := atomEntries[itemIndex]
 			mapped.Published = isoDate(entry.PublishedParsed)
-			mapped.Authors = mapAtomAuthors(entry.Authors)
+			if directAuthors := mapAtomAuthors(entry.Authors); len(directAuthors) > 0 {
+				mapped.Authors = directAuthors
+			}
 			mapped.Categories = mapAtomCategories(entry.Categories)
 		}
 		// The contrib parser inherits feed authors/categories onto items that
@@ -458,7 +464,10 @@ func rewriteMediaRSSNamespaceAttrs(tag []byte) []byte {
 // elements happen to be named item or entry, and lets gofeed handle charset,
 // entity, placement, ordering, and XML Base semantics.
 func mediaRSSItems(feed *gofeed.Feed, input []byte) [][]feedMedia {
-	scanned := scanMediaRSSNamespaces(input, feed.FeedType)
+	scanned, complete := scanMediaRSSNamespaces(input, feed.FeedType)
+	if !complete {
+		scanned = nil
+	}
 	itemScan := func(index int) *mediaScanItem {
 		if index < len(scanned) {
 			return &scanned[index]
@@ -497,73 +506,195 @@ type mediaScanGroup struct {
 	contentsValid []bool
 }
 
-func scanMediaRSSNamespaces(input []byte, feedType string) []mediaScanItem {
-	decoder := xml.NewDecoder(bytes.NewReader(input))
+var xmlDeclEncodingPattern = regexp.MustCompile(`^\s*<\?xml\s+[^>]*encoding\s*=\s*["']([^"']+)`)
+
+// normalizeXMLInput mirrors gofeed's input preparation closely enough for the
+// namespace verification pass: decode the stream to UTF-8 and remove XML 1.0
+// illegal characters before encoding/xml sees it. The input is already fully
+// buffered, so sanitizing can be done in one pass without streaming state.
+func normalizeXMLInput(input []byte) []byte {
+	enc, skipBOM := sniffXMLInputEncoding(input)
+	raw := input[skipBOM:]
+	if enc != nil {
+		if decoded, err := io.ReadAll(transform.NewReader(bytes.NewReader(raw), enc.NewDecoder())); err == nil {
+			raw = decoded
+		}
+	}
+	return sanitizeXMLUTF8Input(raw)
+}
+
+func sniffXMLInputEncoding(input []byte) (textencoding.Encoding, int) {
+	switch {
+	case bytes.HasPrefix(input, []byte{0xef, 0xbb, 0xbf}):
+		return nil, 3
+	case bytes.HasPrefix(input, []byte{0xfe, 0xff}):
+		return textunicode.UTF16(textunicode.BigEndian, textunicode.IgnoreBOM), 2
+	case bytes.HasPrefix(input, []byte{0xff, 0xfe}):
+		return textunicode.UTF16(textunicode.LittleEndian, textunicode.IgnoreBOM), 2
+	}
+	if len(input) >= 4 {
+		if input[0] == 0 && (input[1] == '<' || isXMLSpaceByte(input[1])) && input[2] == 0 && isXMLASCIIByte(input[3]) {
+			return textunicode.UTF16(textunicode.BigEndian, textunicode.IgnoreBOM), 0
+		}
+		if (input[0] == '<' || isXMLSpaceByte(input[0])) && input[1] == 0 && isXMLASCIIByte(input[2]) && input[3] == 0 {
+			return textunicode.UTF16(textunicode.LittleEndian, textunicode.IgnoreBOM), 0
+		}
+	}
+	if match := xmlDeclEncodingPattern.FindSubmatch(input); len(match) == 2 {
+		label := strings.ToLower(strings.TrimSpace(string(match[1])))
+		if strings.HasPrefix(label, "utf-16") || strings.HasPrefix(label, "utf-32") || label == "utf16" || label == "utf32" || label == "ucs-2" || label == "ucs-4" {
+			return nil, 0
+		}
+		if enc, name := charset.Lookup(label); enc != nil && name != "replacement" && name != "utf-8" && name != "utf-16be" && name != "utf-16le" {
+			return enc, 0
+		}
+	}
+	return nil, 0
+}
+
+func isXMLSpaceByte(b byte) bool {
+	return b == ' ' || b == '\t' || b == '\r' || b == '\n'
+}
+
+func isXMLASCIIByte(b byte) bool {
+	return (b >= 0x20 && b <= 0x7e) || isXMLSpaceByte(b)
+}
+
+func sanitizeXMLUTF8Input(input []byte) []byte {
+	out := make([]byte, 0, len(input))
+	for i := 0; i < len(input); {
+		b := input[i]
+		if (b >= 0x20 && b < utf8.RuneSelf) || b == '\t' || b == '\n' || b == '\r' {
+			out = append(out, b)
+			i++
+			continue
+		}
+		if b < utf8.RuneSelf {
+			i++
+			continue
+		}
+		r, size := utf8.DecodeRune(input[i:])
+		if r == utf8.RuneError && size == 1 {
+			out = utf8.AppendRune(out, utf8.RuneError)
+			i++
+			continue
+		}
+		if r == 0xfffe || r == 0xffff {
+			i += size
+			continue
+		}
+		out = append(out, input[i:i+size]...)
+		i += size
+	}
+	return out
+}
+
+type mediaScanFrame struct {
+	name       string
+	space      string
+	itemIndex  int
+	groupIndex int
+}
+
+func scanMediaRSSNamespaces(input []byte, feedType string) ([]mediaScanItem, bool) {
+	decoder := xml.NewDecoder(bytes.NewReader(normalizeXMLInput(input)))
 	decoder.Strict = false
-	decoder.CharsetReader = func(label string, input io.Reader) (io.Reader, error) {
-		return charset.NewReaderLabel(label, input)
+	decoder.Entity = xml.HTMLEntity
+	decoder.CharsetReader = func(_ string, input io.Reader) (io.Reader, error) {
+		return input, nil
 	}
 	parser := xpp.New(decoder)
 	var out []mediaScanItem
-	itemIndex := -1
-	itemDepth := 0
+	var stack []mediaScanFrame
 	for {
 		event, err := parser.Next()
 		if err != nil {
-			return out
+			return nil, false
 		}
 		if event == xpp.EndDocument {
-			return out
+			return out, true
 		}
-		if event == xpp.EndTag && itemIndex >= 0 && parser.Depth() == itemDepth {
-			itemIndex = -1
-			itemDepth = 0
-			continue
-		}
-		if event != xpp.StartTag {
-			continue
-		}
-		name := parser.Name()
-		space := strings.TrimSpace(parser.Space())
-		if itemIndex < 0 && isFeedItemStart(feedType, name, space) {
-			itemIndex = len(out)
-			itemDepth = parser.Depth()
-			out = append(out, mediaScanItem{})
-			continue
-		}
-		if itemIndex < 0 {
-			continue
-		}
-		relativeDepth := parser.Depth() - itemDepth
-		if relativeDepth != 1 && relativeDepth != 2 {
-			continue
-		}
-		if mediaExtensionKey(space, parser) != "media" {
-			continue
-		}
-		current := &out[itemIndex]
-		if relativeDepth == 1 {
-			switch name {
-			case "content":
-				current.directContentValid = append(current.directContentValid, isMediaRSSNamespace(space))
-			case "group":
-				current.groups = append(current.groups, mediaScanGroup{valid: isMediaRSSNamespace(space)})
+		switch event {
+		case xpp.EndTag:
+			if len(stack) > 0 {
+				stack = stack[:len(stack)-1]
 			}
 			continue
+		case xpp.StartTag:
+			// handled below
+		default:
+			continue
 		}
-		if name == "content" && len(current.groups) > 0 {
-			group := &current.groups[len(current.groups)-1]
+
+		name := parser.Name()
+		space := strings.TrimSpace(parser.Space())
+		frame := mediaScanFrame{name: name, space: space, itemIndex: -1, groupIndex: -1}
+		var parent, root mediaScanFrame
+		if len(stack) > 0 {
+			parent = stack[len(stack)-1]
+			root = stack[0]
+		}
+		if isFeedItemStart(feedType, name, space, parent, root) {
+			frame.itemIndex = len(out)
+			out = append(out, mediaScanItem{})
+			stack = append(stack, frame)
+			continue
+		}
+		if len(stack) > 0 && parent.groupIndex >= 0 && name == "content" {
+			// gofeed records every immediate child named content in a media
+			// group by local name, even when that child is in a foreign
+			// namespace. Record the same population here and mark only the
+			// canonical Media RSS namespace valid.
+			current := &out[parent.itemIndex]
+			group := &current.groups[parent.groupIndex]
 			group.contentsValid = append(group.contentsValid, group.valid && isMediaRSSNamespace(space))
+		} else if len(stack) > 0 && parent.itemIndex >= 0 && parent.groupIndex < 0 {
+			current := &out[parent.itemIndex]
+			key := mediaExtensionKey(space, parser)
+			switch name {
+			case "content":
+				if key == "media" {
+					current.directContentValid = append(current.directContentValid, isMediaRSSNamespace(space))
+				}
+			case "group":
+				if key == "media" {
+					current.groups = append(current.groups, mediaScanGroup{valid: isMediaRSSNamespace(space)})
+					frame.itemIndex = parent.itemIndex
+					frame.groupIndex = len(current.groups) - 1
+				}
+			}
 		}
+		stack = append(stack, frame)
 	}
 }
 
-func isFeedItemStart(feedType, name, space string) bool {
+func isFeedItemStart(feedType, name, space string, parent, root mediaScanFrame) bool {
+	if parent.name == "" {
+		return false
+	}
 	switch feedType {
 	case "atom":
-		return name == "entry" && (space == "http://www.w3.org/2005/Atom" || space == "http://purl.org/atom/ns#")
+		return name == "entry" && isAtomNamespace(space) && parent.name == "feed" && isAtomNamespace(parent.space)
 	case "rss":
-		return name == "item" && (space == "" || space == "http://purl.org/rss/1.0/" || space == "http://channel.netscape.com/rdf/simple/0.9/" || space == "http://my.netscape.com/rdf/simple/0.9/")
+		if name != "item" || !isRSSItemNamespace(space) {
+			return false
+		}
+		if parent.name == "channel" && strings.EqualFold(root.name, "rss") {
+			return true
+		}
+		return parent.name == root.name && strings.EqualFold(root.name, "rdf")
+	}
+	return false
+}
+
+func isAtomNamespace(space string) bool {
+	return space == "http://www.w3.org/2005/Atom" || space == "http://purl.org/atom/ns#"
+}
+
+func isRSSItemNamespace(space string) bool {
+	switch space {
+	case "", "http://purl.org/rss/1.0/", "http://channel.netscape.com/rdf/simple/0.9/", "http://my.netscape.com/rdf/simple/0.9/":
+		return true
 	}
 	return false
 }

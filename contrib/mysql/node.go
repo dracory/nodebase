@@ -367,7 +367,7 @@ func isMySQLCharsetFallbackError(err error) bool {
 	if !errors.As(err, &mysqlErr) {
 		return false
 	}
-	return mysqlErr.Number == 1115 || mysqlErr.Number == 1273
+	return mysqlErr.Number == 1115 || mysqlErr.Number == 1231 || mysqlErr.Number == 1273
 }
 
 // normalizeTLSMode validates the go-sql-driver TLS modes exposed by the
@@ -1405,10 +1405,6 @@ func executeQuery(ctx context.Context, db *sql.DB, query string, args []any, nam
 			return nil, fmt.Errorf("mysql: determine session sql_mode before parsing query: %w", err)
 		}
 	}
-	if named != nil {
-		query = expandNamedParams(query, named, noBackslashEscapes)
-		args = nil
-	}
 	statements := splitMySQLStatements(query, noBackslashEscapes)
 	if len(statements) == 0 {
 		return nil, fmt.Errorf("mysql: empty query")
@@ -1427,9 +1423,20 @@ func executeQuery(ctx context.Context, db *sql.DB, query string, args []any, nam
 
 	results := make([]any, 0, len(statements))
 	offset := 0
+	currentNoBackslashEscapes := noBackslashEscapes
 	for _, statement := range statements {
 		end := offset + statement.placeholders
-		statementText, statementArgs, expandErr := expandMySQLListValues(statement.text, args[offset:end], statement.noBackslashEscapes)
+		statementText := statement.text
+		statementArgs := args[offset:end]
+		if named != nil {
+			// Expand after splitting so each statement uses the SQL mode in
+			// effect at that point in the batch. A SET sql_mode statement can
+			// itself be parameterized, so mode tracking is updated from the
+			// expanded statement below rather than only from the raw batch.
+			statementText = expandNamedParams(statementText, named, currentNoBackslashEscapes)
+			statementArgs = nil
+		}
+		statementText, statementArgs, expandErr := expandMySQLListValues(statementText, statementArgs, currentNoBackslashEscapes)
 		if expandErr != nil {
 			return nil, expandErr
 		}
@@ -1440,6 +1447,9 @@ func executeQuery(ctx context.Context, db *sql.DB, query string, args []any, nam
 		}, statementArgs)
 		if err != nil {
 			return nil, err
+		}
+		if mode, changed := mysqlStatementSQLMode(statementText, currentNoBackslashEscapes); changed {
+			currentNoBackslashEscapes = mode
 		}
 		results = append(results, statementResult)
 		offset = end

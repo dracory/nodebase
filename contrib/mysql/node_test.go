@@ -777,3 +777,54 @@ func TestExecuteQueryCallResultShapes(t *testing.T) {
 		}
 	})
 }
+
+func TestCharsetFallbackContinuesAfterRejectedClientCharset(t *testing.T) {
+	if !isMySQLCharsetFallbackError(&mysqlDriver.MySQLError{Number: 1231}) {
+		t.Fatal("error 1231 should allow the next charset fallback")
+	}
+	if isMySQLCharsetFallbackError(&mysqlDriver.MySQLError{Number: 1045}) {
+		t.Fatal("authentication failure must remain fatal")
+	}
+}
+
+func TestExecuteQueryNamedParamsTrackSQLModeChanges(t *testing.T) {
+	conn := &fakeMySQLConn{queryRows: []driver.Rows{
+		&fakeMySQLRows{cols: []string{"sql_mode"}, values: [][]driver.Value{{[]byte("NO_BACKSLASH_ESCAPES")}}},
+	}}
+	_, err := executeQuery(context.Background(), fakeMySQLDB(conn),
+		"SET SESSION sql_mode=''; INSERT INTO files(path) VALUES (:path)",
+		nil,
+		map[string]any{"path": `C:\new`},
+	)
+	if err != nil {
+		t.Fatalf("executeQuery: %v", err)
+	}
+	if len(conn.execs) != 2 {
+		t.Fatalf("execs = %#v", conn.execs)
+	}
+	want := `INSERT INTO files(path) VALUES ('C:\\new')`
+	if conn.execs[1] != want {
+		t.Fatalf("expanded insert = %q, want %q", conn.execs[1], want)
+	}
+}
+
+func TestExecuteQueryNamedParamsTrackParameterizedSQLMode(t *testing.T) {
+	conn := &fakeMySQLConn{queryRows: []driver.Rows{
+		&fakeMySQLRows{cols: []string{"sql_mode"}, values: [][]driver.Value{{[]byte("NO_BACKSLASH_ESCAPES")}}},
+	}}
+	_, err := executeQuery(context.Background(), fakeMySQLDB(conn),
+		"SET SESSION sql_mode=:mode; INSERT INTO files(path) VALUES (:path)",
+		nil,
+		map[string]any{"mode": "", "path": `C:\new`},
+	)
+	if err != nil {
+		t.Fatalf("executeQuery: %v", err)
+	}
+	if len(conn.execs) != 2 {
+		t.Fatalf("execs = %#v", conn.execs)
+	}
+	want := `INSERT INTO files(path) VALUES ('C:\\new')`
+	if conn.execs[1] != want {
+		t.Fatalf("expanded insert = %q, want %q", conn.execs[1], want)
+	}
+}

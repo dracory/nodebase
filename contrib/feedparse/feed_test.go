@@ -739,3 +739,71 @@ func TestParseFeedAtomStructuredMetadataAndInheritance(t *testing.T) {
 		t.Fatalf("own categories = %+v", own.Categories)
 	}
 }
+
+func TestParseFeedMediaRSSNestedForeignItemDoesNotDisplaceAttachments(t *testing.T) {
+	const nested = `<rss version="2.0" xmlns:m="http://search.yahoo.com/mrss/" xmlns:ext="https://example.com/ext"><channel>
+		<title>F</title><link>https://example.com/</link>
+		<ext:related><item><title>Related article</title></item></ext:related>
+		<item><title>Real</title><link>https://example.com/real</link><m:content url="https://example.com/real.mp4" type="video/mp4"/></item>
+	</channel></rss>`
+	feed, err := parseFeed([]byte(nested))
+	if err != nil {
+		t.Fatalf("parseFeed: %v", err)
+	}
+	if len(feed.Items) != 1 || len(feed.Items[0].Media) != 1 || feed.Items[0].Media[0].URL != "https://example.com/real.mp4" {
+		t.Fatalf("media shape = %+v", feed.Items)
+	}
+}
+
+func TestParseFeedMediaRSSForeignGroupContentDoesNotDropValidContent(t *testing.T) {
+	const mixedGroup = `<rss version="2.0" xmlns:m="http://search.yahoo.com/mrss/" xmlns:publisher="https://publisher.example/custom"><channel>
+		<title>F</title><link>https://example.com/</link>
+		<item><title>E</title><link>https://example.com/e</link>
+			<m:group>
+				<m:content url="https://example.com/video.mp4" type="video/mp4"/>
+				<publisher:content>Transcript</publisher:content>
+			</m:group>
+		</item>
+	</channel></rss>`
+	feed, err := parseFeed([]byte(mixedGroup))
+	if err != nil {
+		t.Fatalf("parseFeed: %v", err)
+	}
+	if len(feed.Items) != 1 || len(feed.Items[0].Media) != 1 || feed.Items[0].Media[0].URL != "https://example.com/video.mp4" {
+		t.Fatalf("media shape = %+v", feed.Items)
+	}
+}
+
+func TestParseFeedMediaRSSIllegalXMLCharacterDoesNotDropAttachments(t *testing.T) {
+	feedBytes := []byte(`<rss version="2.0" xmlns:m="http://search.yahoo.com/mrss/"><channel><title>F</title><link>https://example.com/</link><item><title>Bad`)
+	feedBytes = append(feedBytes, 0x0b)
+	feedBytes = append(feedBytes, []byte(`title</title><link>https://example.com/e</link><m:content url="https://example.com/video.mp4" type="video/mp4"/></item></channel></rss>`)...)
+	feed, err := parseFeed(feedBytes)
+	if err != nil {
+		t.Fatalf("parseFeed: %v", err)
+	}
+	if len(feed.Items) != 1 || len(feed.Items[0].Media) != 1 || feed.Items[0].Media[0].URL != "https://example.com/video.mp4" {
+		t.Fatalf("media shape = %+v", feed.Items)
+	}
+}
+
+func TestParseFeedAtomSourceAuthorBeatsFeedAuthor(t *testing.T) {
+	const sourceAuthors = `<feed xmlns="http://www.w3.org/2005/Atom">
+		<title>F</title><link rel="alternate" href="https://example.com/"/>
+		<author><name>Aggregator</name><uri>https://example.com/aggregator</uri></author>
+		<entry>
+			<title>Republished</title><id>e1</id><link rel="alternate" href="https://example.com/e"/>
+			<source><author><name>Publisher</name><uri>https://publisher.example/</uri></author></source>
+		</entry>
+	</feed>`
+	feed, err := parseFeed([]byte(sourceAuthors))
+	if err != nil {
+		t.Fatalf("parseFeed: %v", err)
+	}
+	if len(feed.Items) != 1 || len(feed.Items[0].Authors) != 1 {
+		t.Fatalf("item authors = %+v", feed.Items)
+	}
+	if stringValue(feed.Items[0].Authors[0].Name) != "Publisher" || stringValue(feed.Items[0].Authors[0].URL) != "https://publisher.example/" {
+		t.Fatalf("source author = %+v", feed.Items[0].Authors[0])
+	}
+}
