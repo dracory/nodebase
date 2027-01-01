@@ -7,6 +7,7 @@ import (
 
 	"github.com/dracory/nodebase"
 	nodestore "github.com/dracory/nodestore"
+	mysqlDriver "github.com/go-sql-driver/mysql"
 )
 
 func TestMySQLDatabaseSchemaExposesCredentials(t *testing.T) {
@@ -62,6 +63,19 @@ func TestBuildConnectionSpecTLSModes(t *testing.T) {
 	}
 	if _, err := buildConnectionSpec(map[string]any{"host": "h", "db": "d", "tlsMode": "invalid"}); err == nil {
 		t.Fatal("invalid direct tls mode should fail closed")
+	}
+}
+
+func TestBuildConnectionSpecCharsetFallback(t *testing.T) {
+	spec, err := buildConnectionSpec(map[string]any{"host": "h", "db": "d", "charset": "utf8mb4,utf8"})
+	if err != nil {
+		t.Fatalf("buildConnectionSpec: %v", err)
+	}
+	if !strings.Contains(spec.key, "charset=utf8mb4,utf8") {
+		t.Fatalf("pool key does not retain charset fallback list: %q", spec.key)
+	}
+	if _, err := mysqlDriver.NewConnector(spec.config); err != nil {
+		t.Fatalf("connector setup rejected charset fallback: %v", err)
 	}
 }
 

@@ -3,6 +3,7 @@ package feedparse
 import (
 	"bytes"
 	"encoding/xml"
+	"io"
 	"net/url"
 	"strconv"
 	"strings"
@@ -10,7 +11,7 @@ import (
 
 	"github.com/mmcdole/gofeed"
 	"github.com/mmcdole/gofeed/atom"
-	ext "github.com/mmcdole/gofeed/extensions"
+	"golang.org/x/net/html/charset"
 )
 
 // feedDocument mirrors the JSON shape produced by the contrib's
@@ -100,14 +101,14 @@ func parseFeed(data []byte) (feedDocument, error) {
 	if err != nil || parsed == nil || parsed.FeedType == "json" {
 		return feedDocument{}, errNotAFeed
 	}
-	mediaPrefixes := mediaRSSHTTPSPrefixes(data)
+	mediaItems := mediaRSSItems(data)
 	metaType := parsed.FeedType
 	if parsed.FeedType == "rss" {
 		if root := xmlRootName(data); root != "" {
 			metaType = root
 		}
 	}
-	return mapFeed(parsed, metaType, mediaPrefixes), nil
+	return mapFeed(parsed, metaType, mediaItems), nil
 }
 
 func xmlRootName(data []byte) string {
@@ -123,7 +124,7 @@ func xmlRootName(data []byte) string {
 	}
 }
 
-func mapFeed(feed *gofeed.Feed, metaType string, mediaPrefixes []string) feedDocument {
+func mapFeed(feed *gofeed.Feed, metaType string, mediaItems [][]feedMedia) feedDocument {
 	authors := mapAuthors(feed.Authors)
 	categories := mapCategories(feed.Categories)
 	doc := feedDocument{
@@ -155,8 +156,11 @@ func mapFeed(feed *gofeed.Feed, metaType string, mediaPrefixes []string) feedDoc
 		if item == nil {
 			continue
 		}
-		mergeMediaRSSNamespaceAliases(item.Extensions, mediaPrefixes)
-		mapped := mapItem(item, feed.Link)
+		var media []feedMedia
+		if itemIndex < len(mediaItems) {
+			media = mediaItems[itemIndex]
+		}
+		mapped := mapItem(item, feed.Link, media)
 		if feed.FeedType == "atom" && itemIndex < len(atomEntries) {
 			mapped.Published = isoDate(atomEntries[itemIndex].PublishedParsed)
 		}
@@ -173,7 +177,7 @@ func mapFeed(feed *gofeed.Feed, metaType string, mediaPrefixes []string) feedDoc
 	return doc
 }
 
-func mapItem(item *gofeed.Item, feedURL string) feedItem {
+func mapItem(item *gofeed.Item, feedURL string, media []feedMedia) feedItem {
 	updated := item.UpdatedParsed
 	if updated == nil {
 		updated = item.PublishedParsed
@@ -187,7 +191,7 @@ func mapItem(item *gofeed.Item, feedURL string) feedItem {
 		Updated:     isoDate(updated),
 		Content:     nullableString(item.Content),
 		Image:       mapImage(item.Image),
-		Media:       mapMedia(item),
+		Media:       mapMedia(item, media),
 		Authors:     mapAuthors(item.Authors),
 		Categories:  mapCategories(item.Categories),
 	}
@@ -285,52 +289,256 @@ func cloneCategories(in []feedCategory) []feedCategory {
 	return out
 }
 
-func mediaRSSHTTPSPrefixes(data []byte) []string {
+// xmlMediaElement is the small namespace-aware tree used only for Media RSS.
+// Gofeed intentionally canonicalizes or drops namespace URI information in its
+// generic extension map; keeping the URI here lets both accepted Media RSS
+// namespace spellings work with default namespaces and rebound prefixes.
+type xmlMediaElement struct {
+	name     xml.Name
+	attrs    map[string]string
+	xmlBase  string
+	text     strings.Builder
+	parent   *xmlMediaElement
+	children []*xmlMediaElement
+}
+
+func parseXMLMediaTree(data []byte) *xmlMediaElement {
 	decoder := xml.NewDecoder(bytes.NewReader(data))
-	var prefixes []string
-	seen := map[string]bool{}
+	decoder.CharsetReader = charset.NewReaderLabel
+	var root, current *xmlMediaElement
 	for {
 		token, err := decoder.Token()
+		if err == io.EOF {
+			return root
+		}
 		if err != nil {
-			return prefixes
+			return nil
 		}
-		start, ok := token.(xml.StartElement)
-		if !ok {
-			continue
-		}
-		for _, attr := range start.Attr {
-			if attr.Name.Space == "xmlns" && strings.TrimSpace(attr.Value) == "https://search.yahoo.com/mrss/" && !seen[attr.Name.Local] {
-				seen[attr.Name.Local] = true
-				prefixes = append(prefixes, attr.Name.Local)
+		switch token := token.(type) {
+		case xml.StartElement:
+			element := &xmlMediaElement{
+				name:   token.Name,
+				attrs:  map[string]string{},
+				parent: current,
+			}
+			for _, attr := range token.Attr {
+				if attr.Name.Space == "xmlns" || (attr.Name.Space == "" && attr.Name.Local == "xmlns") {
+					continue
+				}
+				if attr.Name.Space == "http://www.w3.org/XML/1998/namespace" && attr.Name.Local == "base" {
+					element.xmlBase = attr.Value
+					continue
+				}
+				element.attrs[attr.Name.Local] = attr.Value
+			}
+			if current != nil {
+				current.children = append(current.children, element)
+			} else if root == nil {
+				root = element
+			}
+			current = element
+		case xml.CharData:
+			if current != nil {
+				_, _ = current.text.Write([]byte(token))
+			}
+		case xml.EndElement:
+			if current != nil {
+				current = current.parent
 			}
 		}
 	}
 }
 
-// mergeMediaRSSNamespaceAliases copies HTTPS Media RSS aliases into the
-// canonical media key. Gofeed canonicalizes the HTTP namespace itself but
-// preserves the document prefix for the HTTPS namespace accepted by the
-// reference parser.
-func mergeMediaRSSNamespaceAliases(extensions ext.Extensions, prefixes []string) {
-	for _, prefix := range prefixes {
-		if prefix == "media" {
-			continue
-		}
-		aliased, ok := extensions[prefix]
-		if !ok {
-			continue
-		}
-		if _, ok := extensions["media"]; !ok {
-			extensions["media"] = map[string][]ext.Extension{}
-		}
-		for name, elements := range aliased {
-			extensions["media"][name] = append(extensions["media"][name], elements...)
-		}
-	}
+func isMediaRSSElement(element *xmlMediaElement) bool {
+	return element != nil &&
+		(element.name.Space == "http://search.yahoo.com/mrss/" || element.name.Space == "https://search.yahoo.com/mrss/")
 }
 
-func mapMedia(item *gofeed.Item) []feedMedia {
-	out := make([]feedMedia, 0, len(item.Enclosures))
+func isFeedItemElement(element *xmlMediaElement) bool {
+	return element != nil && (element.name.Local == "item" || element.name.Local == "entry")
+}
+
+func feedItemElements(root *xmlMediaElement) []*xmlMediaElement {
+	var out []*xmlMediaElement
+	var walk func(*xmlMediaElement)
+	walk = func(element *xmlMediaElement) {
+		if element == nil {
+			return
+		}
+		if isFeedItemElement(element) {
+			out = append(out, element)
+			return
+		}
+		for _, child := range element.children {
+			walk(child)
+		}
+	}
+	walk(root)
+	return out
+}
+
+// mediaRSSItems extracts direct media:content children and direct
+// media:group/media:content children for each RSS item or Atom entry in
+// document order. This mirrors the reference parser while preserving the
+// resolved namespace URI that gofeed's extension map cannot represent.
+func mediaRSSItems(data []byte) [][]feedMedia {
+	root := parseXMLMediaTree(data)
+	if root == nil {
+		return nil
+	}
+	items := feedItemElements(root)
+	out := make([][]feedMedia, len(items))
+	for i, item := range items {
+		var media []feedMedia
+		for _, child := range item.children {
+			if isMediaRSSElement(child) && child.name.Local == "content" {
+				if entry, ok := mediaRSSContent(child, nil); ok {
+					media = append(media, entry)
+				}
+			}
+		}
+		for _, group := range item.children {
+			if !isMediaRSSElement(group) || group.name.Local != "group" {
+				continue
+			}
+			for _, content := range group.children {
+				if isMediaRSSElement(content) && content.name.Local == "content" {
+					if entry, ok := mediaRSSContent(content, group); ok {
+						media = append(media, entry)
+					}
+				}
+			}
+		}
+		out[i] = media
+	}
+	return out
+}
+
+func xmlMediaBase(element *xmlMediaElement) string {
+	if element == nil {
+		return ""
+	}
+	parentBase := xmlMediaBase(element.parent)
+	if element.xmlBase == "" {
+		return parentBase
+	}
+	if parentBase == "" {
+		return element.xmlBase
+	}
+	parsed, err := url.Parse(element.xmlBase)
+	if err != nil {
+		return element.xmlBase
+	}
+	if parsed.IsAbs() {
+		return parsed.String()
+	}
+	base, err := url.Parse(parentBase)
+	if err != nil || !base.IsAbs() {
+		return element.xmlBase
+	}
+	return base.ResolveReference(parsed).String()
+}
+
+func resolveXMLMediaURL(raw string, element *xmlMediaElement) string {
+	if raw == "" {
+		return ""
+	}
+	baseText := xmlMediaBase(element)
+	if baseText == "" {
+		return raw
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil || parsed.IsAbs() {
+		return raw
+	}
+	base, err := url.Parse(baseText)
+	if err != nil || !base.IsAbs() {
+		return raw
+	}
+	return base.ResolveReference(parsed).String()
+}
+
+func mediaRSSContent(content, group *xmlMediaElement) (feedMedia, bool) {
+	mediaURL := resolveXMLMediaURL(strings.TrimSpace(content.attrs["url"]), content)
+	if mediaURL == "" {
+		return feedMedia{}, false
+	}
+	media := feedMedia{URL: mediaURL}
+	if rawLength := firstNonEmpty(content.attrs["length"], content.attrs["filesize"], content.attrs["fileSize"]); rawLength != "" {
+		if length, err := strconv.ParseInt(rawLength, 10, 64); err == nil {
+			media.Length = &length
+		}
+	}
+	mimeType := strings.ToLower(strings.TrimSpace(content.attrs["type"]))
+	media.MimeType = nullableString(mimeType)
+	medium := strings.ToLower(strings.TrimSpace(content.attrs["medium"]))
+	if medium != "" {
+		media.Type = nullableString(medium)
+	} else if mimeType != "" {
+		typePart, _, _ := strings.Cut(mimeType, "/")
+		media.Type = nullableString(typePart)
+	}
+
+	thumbnail := resolveXMLMediaURL(mediaRSSChildAttr(content, "thumbnail", "url"), content)
+	if thumbnail == "" && group != nil {
+		thumbnail = resolveXMLMediaURL(mediaRSSChildAttr(group, "thumbnail", "url"), group)
+	}
+	if thumbnail != "" {
+		media.Image = nullableString(thumbnail)
+	} else if stringValue(media.Type) == "image" {
+		media.Image = nullableString(mediaURL)
+	}
+
+	title := mediaRSSChildValue(content, "title")
+	if title == "" && group != nil {
+		title = mediaRSSChildValue(group, "title")
+	}
+	if title == "" {
+		title = mediaRSSChildValue(content, "description")
+	}
+	if title == "" && group != nil {
+		title = mediaRSSChildValue(group, "description")
+	}
+	media.Title = nullableString(title)
+	return media, true
+}
+
+func mediaRSSChild(element *xmlMediaElement, name string) *xmlMediaElement {
+	for _, child := range element.children {
+		if isMediaRSSElement(child) && child.name.Local == name {
+			return child
+		}
+	}
+	return nil
+}
+
+func mediaRSSChildAttr(element *xmlMediaElement, name, attr string) string {
+	child := mediaRSSChild(element, name)
+	if child == nil {
+		return ""
+	}
+	return strings.TrimSpace(child.attrs[attr])
+}
+
+func mediaRSSChildValue(element *xmlMediaElement, name string) string {
+	child := mediaRSSChild(element, name)
+	if child == nil {
+		return ""
+	}
+	return strings.TrimSpace(child.text.String())
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return strings.TrimSpace(value)
+		}
+	}
+	return ""
+}
+
+func mapMedia(item *gofeed.Item, mediaRSS []feedMedia) []feedMedia {
+	out := make([]feedMedia, 0, len(item.Enclosures)+len(mediaRSS))
 	for _, enclosure := range item.Enclosures {
 		if enclosure == nil || enclosure.URL == "" {
 			continue
@@ -351,98 +559,10 @@ func mapMedia(item *gofeed.Item) []feedMedia {
 		out = append(out, media)
 	}
 
-	// gofeed keeps Media RSS in generic extensions. The reference parser
-	// combines direct media:content entries with entries inside media:group,
-	// after ordinary enclosures and deduplicated by URL.
-	out = append(out, mapMediaRSSExtensions(item.Extensions)...)
+	// The reference parser combines direct media:content entries with entries
+	// inside media:group, after ordinary enclosures and deduplicated by URL.
+	out = append(out, mediaRSS...)
 	return dedupeMedia(out)
-}
-
-func mapMediaRSSExtensions(extensions ext.Extensions) []feedMedia {
-	media, ok := extensions["media"]
-	if !ok {
-		return nil
-	}
-	var out []feedMedia
-	for _, content := range media["content"] {
-		out = appendMediaContent(out, content, nil)
-	}
-	for _, group := range media["group"] {
-		for _, content := range group.Children["content"] {
-			out = appendMediaContent(out, content, group.Children)
-		}
-	}
-	return out
-}
-
-func appendMediaContent(out []feedMedia, content ext.Extension, parentChildren map[string][]ext.Extension) []feedMedia {
-	mediaURL := strings.TrimSpace(content.Attrs["url"])
-	if mediaURL == "" {
-		return out
-	}
-	media := feedMedia{URL: mediaURL}
-	if rawLength := firstNonEmpty(content.Attrs["length"], content.Attrs["filesize"], content.Attrs["fileSize"]); rawLength != "" {
-		if length, err := strconv.ParseInt(rawLength, 10, 64); err == nil {
-			media.Length = &length
-		}
-	}
-	mimeType := strings.ToLower(strings.TrimSpace(content.Attrs["type"]))
-	media.MimeType = nullableString(mimeType)
-	medium := strings.ToLower(strings.TrimSpace(content.Attrs["medium"]))
-	if medium != "" {
-		media.Type = nullableString(medium)
-	} else if mimeType != "" {
-		typePart, _, _ := strings.Cut(mimeType, "/")
-		media.Type = nullableString(typePart)
-	}
-	thumbnail := firstExtensionAttr(content.Children["thumbnail"], "url")
-	if thumbnail == "" && parentChildren != nil {
-		thumbnail = firstExtensionAttr(parentChildren["thumbnail"], "url")
-	}
-	if thumbnail != "" {
-		media.Image = nullableString(thumbnail)
-	} else if stringValue(media.Type) == "image" {
-		media.Image = nullableString(mediaURL)
-	}
-	title := firstExtensionValue(content.Children["title"])
-	if title == "" && parentChildren != nil {
-		title = firstExtensionValue(parentChildren["title"])
-	}
-	if title == "" {
-		title = firstExtensionValue(content.Children["description"])
-	}
-	if title == "" && parentChildren != nil {
-		title = firstExtensionValue(parentChildren["description"])
-	}
-	media.Title = nullableString(title)
-	return append(out, media)
-}
-
-func firstExtensionAttr(extensions []ext.Extension, attr string) string {
-	for _, extension := range extensions {
-		if value := strings.TrimSpace(extension.Attrs[attr]); value != "" {
-			return value
-		}
-	}
-	return ""
-}
-
-func firstExtensionValue(extensions []ext.Extension) string {
-	for _, extension := range extensions {
-		if value := strings.TrimSpace(extension.Value); value != "" {
-			return value
-		}
-	}
-	return ""
-}
-
-func firstNonEmpty(values ...string) string {
-	for _, value := range values {
-		if strings.TrimSpace(value) != "" {
-			return strings.TrimSpace(value)
-		}
-	}
-	return ""
 }
 
 func dedupeMedia(in []feedMedia) []feedMedia {

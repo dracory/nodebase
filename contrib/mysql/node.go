@@ -359,7 +359,17 @@ func buildConnectionSpec(d map[string]any) (connectionSpec, error) {
 		return connectionSpec{}, err
 	}
 
-	cfg := mysqlDriver.NewConfig()
+	charset, err = normalizeMySQLCharsetList(charset)
+	if err != nil {
+		return connectionSpec{}, err
+	}
+	// Parse the charset through the driver's DSN parser rather than the
+	// structured Charset option: the parser preserves comma-separated fallback
+	// lists, while Charset(charset, "") stores the whole list as one name.
+	cfg, err := mysqlDriver.ParseDSN("/?charset=" + charset)
+	if err != nil {
+		return connectionSpec{}, fmt.Errorf("mysql: charset %q: %w", charset, err)
+	}
 	cfg.User = stringOf(d["user"])
 	cfg.Passwd = stringOf(d["password"])
 	cfg.Net = "tcp"
@@ -370,15 +380,29 @@ func buildConnectionSpec(d map[string]any) (connectionSpec, error) {
 	cfg.Timeout = 30 * time.Second
 	cfg.TLSConfig = tlsMode
 	cfg.Loc = location
-	if err := cfg.Apply(mysqlDriver.Charset(charset, "")); err != nil {
-		return connectionSpec{}, fmt.Errorf("mysql: charset %q: %w", charset, err)
-	}
-
 	// FormatDSN is a deterministic pool key here, not the connection mechanism;
 	// append the exact zone name/offset because fixed-zone String values are not
 	// guaranteed to round-trip through textual DSN parsing.
 	key := fmt.Sprintf("%s|loc=%s", cfg.FormatDSN(), location.String())
 	return connectionSpec{key: key, config: cfg}, nil
+}
+
+func normalizeMySQLCharsetList(raw string) (string, error) {
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		part = strings.ToLower(strings.TrimSpace(part))
+		if part == "" {
+			return "", fmt.Errorf("mysql: charset list %q contains an empty entry", raw)
+		}
+		for _, r := range part {
+			if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '_' {
+				return "", fmt.Errorf("mysql: unsupported charset %q", part)
+			}
+		}
+		out = append(out, part)
+	}
+	return strings.Join(out, ","), nil
 }
 
 func parseMySQLLocation(tz string) (*time.Location, error) {

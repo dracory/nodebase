@@ -310,6 +310,80 @@ func TestParseFeedMediaRSSHTTPNamespaceAlias(t *testing.T) {
 	}
 }
 
+func TestParseFeedMediaRSSReboundPrefix(t *testing.T) {
+	const rebound = `<rss version="2.0"><channel>
+		<title>F</title><link>https://example.com/</link>
+		<item xmlns:m="https://search.yahoo.com/mrss/"><title>E</title><link>https://example.com/e</link>
+			<m:content url="https://example.com/video.mp4" type="video/mp4"/>
+		</item>
+		<item xmlns:m="https://publisher.example.com/custom"><title>G</title><link>https://example.com/g</link>
+			<m:content url="https://example.com/not-media"/>
+		</item>
+	</channel></rss>`
+	feed, err := parseFeed([]byte(rebound))
+	if err != nil {
+		t.Fatalf("parseFeed: %v", err)
+	}
+	if len(feed.Items) != 2 || len(feed.Items[0].Media) != 1 {
+		t.Fatalf("media shape = %+v", feed.Items)
+	}
+	if len(feed.Items[1].Media) != 0 {
+		t.Fatalf("rebound non-media prefix produced attachments: %+v", feed.Items[1].Media)
+	}
+}
+
+func TestParseFeedMediaRSSNonUTF8Feed(t *testing.T) {
+	const isoFeed = `<?xml version="1.0" encoding="ISO-8859-1"?><rss version="2.0" xmlns:m="https://search.yahoo.com/mrss/"><channel>
+		<title>F</title><link>https://example.com/</link>
+		<item><title>E</title><link>https://example.com/e</link>
+			<m:content url="https://example.com/video.mp4" type="video/mp4"/>
+		</item>
+	</channel></rss>`
+	feed, err := parseFeed([]byte(isoFeed))
+	if err != nil {
+		t.Fatalf("parseFeed: %v", err)
+	}
+	if len(feed.Items) != 1 || len(feed.Items[0].Media) != 1 {
+		t.Fatalf("media shape = %+v, want attachment in non-UTF8 feed", feed.Items)
+	}
+}
+
+func TestParseFeedMediaRSSDefaultHTTPSNamespace(t *testing.T) {
+	const defaultNamespace = `<rss version="2.0"><channel>
+		<title>F</title><link>https://example.com/</link>
+		<item><title>E</title><link>https://example.com/e</link>
+			<content xmlns="https://search.yahoo.com/mrss/" url="https://example.com/video.mp4" type="video/mp4"/>
+		</item>
+	</channel></rss>`
+	feed, err := parseFeed([]byte(defaultNamespace))
+	if err != nil {
+		t.Fatalf("parseFeed: %v", err)
+	}
+	if len(feed.Items) != 1 || len(feed.Items[0].Media) != 1 {
+		t.Fatalf("media shape = %+v, want default-namespace attachment", feed.Items)
+	}
+	if got := feed.Items[0].Media[0].URL; got != "https://example.com/video.mp4" {
+		t.Fatalf("media url = %q", got)
+	}
+}
+
+func TestParseFeedMediaRSSXMLBase(t *testing.T) {
+	const xmlBaseFeed = `<rss version="2.0" xmlns:m="http://search.yahoo.com/mrss/" xml:base="https://cdn.example.com/feeds/"><channel>
+		<title>F</title><link>https://example.com/</link>
+		<item><title>E</title><link>https://example.com/e</link>
+			<m:content url="media/video.mp4" type="video/mp4"><m:thumbnail url="thumbs/video.jpg"/></m:content>
+		</item>
+	</channel></rss>`
+	feed, err := parseFeed([]byte(xmlBaseFeed))
+	if err != nil {
+		t.Fatalf("parseFeed: %v", err)
+	}
+	media := feed.Items[0].Media[0]
+	if media.URL != "https://cdn.example.com/feeds/media/video.mp4" || stringValue(media.Image) != "https://cdn.example.com/feeds/thumbs/video.jpg" {
+		t.Fatalf("media did not resolve against xml:base: %+v", media)
+	}
+}
+
 func TestParseFeedRejectsNonFeed(t *testing.T) {
 	if _, err := parseFeed([]byte(`{"not":"a feed"}`)); err == nil {
 		t.Fatal("expected error for non-feed document")
