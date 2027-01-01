@@ -934,6 +934,16 @@ func mysqlStatementSQLMode(statement string, noBackslashEscapesOption ...bool) (
 		if token.kind != 'w' || token.text != "sql_mode" {
 			continue
 		}
+		start := 1
+		for j := i - 1; j >= 1; j-- {
+			if tokens[j].kind == 'p' && tokens[j].text == "," {
+				start = j + 1
+				break
+			}
+		}
+		if !mysqlSQLModeTargetAffectsSession(tokens[start:i]) {
+			continue
+		}
 		for j := i + 1; j < len(tokens); j++ {
 			if (tokens[j].kind == 'p' && tokens[j].text == "=") || (tokens[j].kind == 'w' && tokens[j].text == "to") {
 				for k := j + 1; k < len(tokens); k++ {
@@ -951,6 +961,24 @@ func mysqlStatementSQLMode(statement string, noBackslashEscapesOption ...bool) (
 		}
 	}
 	return false, false
+}
+
+func mysqlSQLModeTargetAffectsSession(lhs []sqlLexToken) bool {
+	if len(lhs) == 0 {
+		return true
+	}
+	if len(lhs) == 1 && lhs[0].kind == 'w' && (lhs[0].text == "session" || lhs[0].text == "local") {
+		return true
+	}
+	if len(lhs) == 2 && lhs[0].kind == 'p' && lhs[0].text == "@" && lhs[1].kind == 'p' && lhs[1].text == "@" {
+		return true
+	}
+	if len(lhs) == 4 && lhs[0].kind == 'p' && lhs[0].text == "@" && lhs[1].kind == 'p' && lhs[1].text == "@" &&
+		lhs[2].kind == 'w' && (lhs[2].text == "session" || lhs[2].text == "local") &&
+		lhs[3].kind == 'p' && lhs[3].text == "." {
+		return true
+	}
+	return false
 }
 
 func isMySQLProgramDefinition(query string) bool {

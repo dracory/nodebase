@@ -850,3 +850,47 @@ func TestExecuteQueryNamedSQLModeControlsLaterStatementSplitting(t *testing.T) {
 		t.Fatalf("select = %q, want %q", conn.queries[1], want)
 	}
 }
+
+func TestMySQLStatementSQLModeIgnoresNonSessionTargets(t *testing.T) {
+	tests := []struct {
+		statement string
+		changed   bool
+		mode      bool
+	}{
+		{"SET sql_mode='NO_BACKSLASH_ESCAPES'", true, true},
+		{"SET SESSION sql_mode='NO_BACKSLASH_ESCAPES'", true, true},
+		{"SET @@sql_mode='NO_BACKSLASH_ESCAPES'", true, true},
+		{"SET @@session.sql_mode='NO_BACKSLASH_ESCAPES'", true, true},
+		{"SET GLOBAL sql_mode='NO_BACKSLASH_ESCAPES'", false, false},
+		{"SET @@global.sql_mode='NO_BACKSLASH_ESCAPES'", false, false},
+		{"SET @sql_mode='NO_BACKSLASH_ESCAPES'", false, false},
+	}
+	for _, tt := range tests {
+		mode, changed := mysqlStatementSQLMode(tt.statement, false)
+		if changed != tt.changed || mode != tt.mode {
+			t.Errorf("%s: mode/changed = %v/%v, want %v/%v", tt.statement, mode, changed, tt.mode, tt.changed)
+		}
+	}
+}
+
+func TestExecuteQueryGlobalSQLModeDoesNotControlSessionSplitting(t *testing.T) {
+	conn := &fakeMySQLConn{queryRows: []driver.Rows{
+		&fakeMySQLRows{cols: []string{"sql_mode"}, values: [][]driver.Value{{[]byte("")}}},
+		&fakeMySQLRows{cols: []string{"note"}, values: [][]driver.Value{{[]byte("it's; ready")}}},
+	}}
+	_, err := executeQuery(context.Background(), fakeMySQLDB(conn),
+		"SET GLOBAL sql_mode=:mode; SELECT 'it\\'s; ready' AS note",
+		nil,
+		map[string]any{"mode": "NO_BACKSLASH_ESCAPES"},
+	)
+	if err != nil {
+		t.Fatalf("executeQuery: %v", err)
+	}
+	if len(conn.execs) != 1 || len(conn.queries) != 2 {
+		t.Fatalf("execs = %#v queries = %#v", conn.execs, conn.queries)
+	}
+	want := `SELECT 'it\'s; ready' AS note`
+	if conn.queries[1] != want {
+		t.Fatalf("select = %q, want %q", conn.queries[1], want)
+	}
+}
