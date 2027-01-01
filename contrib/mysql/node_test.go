@@ -317,7 +317,7 @@ func TestExecuteQueryMultiStatementResultsAndArgs(t *testing.T) {
 	if len(conn.execArgs) != 1 || len(conn.execArgs[0]) != 1 || conn.execArgs[0][0].Value != "first" {
 		t.Fatalf("exec args = %#v", conn.execArgs)
 	}
-	if len(conn.queryArgs) != 1 || len(conn.queryArgs[0]) != 1 || conn.queryArgs[0][0].Value != 42 {
+	if len(conn.queryArgs) != 1 || len(conn.queryArgs[0]) != 1 || conn.queryArgs[0][0].Value != int64(42) {
 		t.Fatalf("query args = %#v", conn.queryArgs)
 	}
 }
@@ -347,5 +347,53 @@ func TestSplitMySQLStatementsKeepsProgramDefinitionWhole(t *testing.T) {
 	statements := splitMySQLStatements(query)
 	if len(statements) != 1 || statements[0].text != query {
 		t.Fatalf("statements = %#v", statements)
+	}
+}
+
+func TestSplitMySQLStatementsKeepsReplacementProgramWhole(t *testing.T) {
+	statements := splitMySQLStatements("DROP PROCEDURE IF EXISTS p; CREATE PROCEDURE p() BEGIN SELECT 1; SELECT 2; END")
+	if len(statements) != 2 {
+		t.Fatalf("statements = %#v", statements)
+	}
+	if statements[0].text != "DROP PROCEDURE IF EXISTS p" || !strings.HasPrefix(statements[1].text, "CREATE PROCEDURE") {
+		t.Fatalf("statements = %#v", statements)
+	}
+}
+
+func TestMySQLStatementReturnsRowsCompatibilityEdges(t *testing.T) {
+	for _, query := range []string{
+		"CHECK TABLE orders",
+		"INSERT INTO orders(name) VALUES ('a') RETURNING id",
+		"WITH c AS (SELECT 1) SELECT * FROM c",
+	} {
+		if !mysqlStatementReturnsRows(query) {
+			t.Errorf("%s should return rows", query)
+		}
+	}
+	if mysqlStatementReturnsRows("WITH c AS (SELECT 1) UPDATE orders SET id = 1") {
+		t.Fatal("WITH UPDATE should not be treated as a row query")
+	}
+}
+
+func TestDriverNamedValuesConvertsFloat32(t *testing.T) {
+	args, err := driverNamedValues([]any{float32(1.5)})
+	if err != nil {
+		t.Fatalf("driverNamedValues: %v", err)
+	}
+	if got, ok := args[0].Value.(float64); !ok || got != 1.5 {
+		t.Fatalf("float32 converted to %#v (%T)", args[0].Value, args[0].Value)
+	}
+}
+
+func TestBuildConnectionSpecLegacyCharsetDisablesInterpolation(t *testing.T) {
+	spec, err := buildConnectionSpec(map[string]any{"host": "h", "db": "d", "charset": "gbk"})
+	if err != nil {
+		t.Fatalf("buildConnectionSpec: %v", err)
+	}
+	if spec.config.InterpolateParams {
+		t.Fatal("gbk must not enable unsafe backslash interpolation")
+	}
+	if _, err := mysqlDriver.NewConnector(spec.config); err != nil {
+		t.Fatalf("connector setup rejected legacy charset: %v", err)
 	}
 }

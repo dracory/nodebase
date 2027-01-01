@@ -381,8 +381,11 @@ func buildConnectionSpec(d map[string]any) (connectionSpec, error) {
 	cfg.MultiStatements = true
 	// The reference mysql2 query API formats positional parameters on the
 	// client. Interpolation also keeps multi-statement batches on the text
-	// protocol; MySQL prepared statements cannot execute those batches.
-	cfg.InterpolateParams = true
+	// protocol; MySQL prepared statements cannot execute those batches. The
+	// driver refuses interpolation for legacy multibyte charsets where
+	// backslash escaping is unsafe, so those connections use the prepared
+	// protocol instead of failing at connect time.
+	cfg.InterpolateParams = mysqlCharsetListSafeForInterpolation(charset)
 	cfg.Timeout = 30 * time.Second
 	cfg.TLSConfig = tlsMode
 	cfg.Loc = location
@@ -391,6 +394,16 @@ func buildConnectionSpec(d map[string]any) (connectionSpec, error) {
 	// guaranteed to round-trip through textual DSN parsing.
 	key := fmt.Sprintf("%s|loc=%s", cfg.FormatDSN(), location.String())
 	return connectionSpec{key: key, config: cfg}, nil
+}
+
+func mysqlCharsetListSafeForInterpolation(charsets string) bool {
+	for _, charset := range strings.Split(charsets, ",") {
+		switch strings.ToLower(strings.TrimSpace(charset)) {
+		case "big5", "sjis", "gbk", "cp932", "gb18030":
+			return false
+		}
+	}
+	return true
 }
 
 func normalizeMySQLCharsetList(raw string) (string, error) {
@@ -592,6 +605,13 @@ func splitMySQLStatements(query string) []mysqlStatement {
 		}
 		if c == ';' {
 			text := strings.TrimSpace(b.String())
+			// Once a CREATE PROCEDURE/FUNCTION/TRIGGER/EVENT statement has
+			// started, semicolons belong to its compound body. Keep the rest of
+			// the batch together rather than executing a truncated definition.
+			if isMySQLProgramDefinition(text) {
+				b.WriteByte(c)
+				continue
+			}
 			if text != "" {
 				out = append(out, mysqlStatement{text: text, placeholders: placeholders, returnsRows: mysqlStatementReturnsRows(text)})
 			}
@@ -628,11 +648,123 @@ func mysqlStatementReturnsRows(statement string) bool {
 		return false
 	}
 	switch words[0] {
-	case "select", "show", "describe", "desc", "explain", "with", "table", "values", "call", "handler":
+	case "select", "show", "describe", "desc", "explain", "table", "values", "call", "handler",
+		"check", "analyze", "optimize", "repair":
 		return true
+	case "insert", "replace", "update", "delete":
+		return sqlHasDepthZeroWord(statement, "returning")
+	case "with":
+		return withStatementReturnsRows(statement)
 	default:
 		return false
 	}
+}
+
+func withStatementReturnsRows(statement string) bool {
+	for _, word := range sqlDepthZeroWords(statement) {
+		switch word {
+		case "select", "table", "values":
+			return true
+		case "insert", "replace", "update", "delete":
+			return sqlHasDepthZeroWord(statement, "returning")
+		}
+	}
+	return false
+}
+
+func sqlHasDepthZeroWord(statement, want string) bool {
+	for _, word := range sqlDepthZeroWords(statement) {
+		if word == want {
+			return true
+		}
+	}
+	return false
+}
+
+// sqlDepthZeroWords returns lowercase identifier-like words outside strings,
+// quoted identifiers, comments, and parenthesized subqueries. It is lexical,
+// not a SQL parser; it only supports the statement-kind distinctions needed
+// for mysql2 result compatibility.
+func sqlDepthZeroWords(statement string) []string {
+	var out []string
+	state := byte(0) // 0 normal, '\'', '"', '`', line comment 'l', block comment 'b'
+	depth := 0
+	for i := 0; i < len(statement); i++ {
+		c := statement[i]
+		var next byte
+		if i+1 < len(statement) {
+			next = statement[i+1]
+		}
+		switch state {
+		case '\'':
+			if c == '\\' && i+1 < len(statement) {
+				i++
+			} else if c == '\'' {
+				state = 0
+			}
+			continue
+		case '"':
+			if c == '\\' && i+1 < len(statement) {
+				i++
+			} else if c == '"' {
+				state = 0
+			}
+			continue
+		case '`':
+			if c == '`' {
+				state = 0
+			}
+			continue
+		case 'l':
+			if c == '\n' {
+				state = 0
+			}
+			continue
+		case 'b':
+			if c == '*' && next == '/' {
+				i++
+				state = 0
+			}
+			continue
+		}
+
+		if c == '\'' || c == '"' || c == '`' {
+			state = c
+			continue
+		}
+		if c == '-' && next == '-' && i+2 < len(statement) && (statement[i+2] == ' ' || statement[i+2] == '\t' || statement[i+2] == '\n' || statement[i+2] == '\r') {
+			state = 'l'
+			continue
+		}
+		if c == '#' {
+			state = 'l'
+			continue
+		}
+		if c == '/' && next == '*' {
+			state = 'b'
+			continue
+		}
+		if c == '(' {
+			depth++
+			continue
+		}
+		if c == ')' {
+			if depth > 0 {
+				depth--
+			}
+			continue
+		}
+		if depth != 0 || !isIdentStart(c) {
+			continue
+		}
+		end := i + 1
+		for end < len(statement) && isIdentChar(statement[end]) {
+			end++
+		}
+		out = append(out, strings.ToLower(statement[i:end]))
+		i = end - 1
+	}
+	return out
 }
 
 func sqlLeadingWords(sqlText string, limit int) []string {
@@ -686,15 +818,19 @@ func sqlLeadingWords(sqlText string, limit int) []string {
 	return words
 }
 
-func driverNamedValues(args []any) []driver.NamedValue {
+func driverNamedValues(args []any) ([]driver.NamedValue, error) {
 	if len(args) == 0 {
-		return nil
+		return nil, nil
 	}
 	out := make([]driver.NamedValue, len(args))
 	for i, arg := range args {
-		out[i] = driver.NamedValue{Ordinal: i + 1, Value: arg}
+		value, err := driver.DefaultParameterConverter.ConvertValue(arg)
+		if err != nil {
+			return nil, fmt.Errorf("mysql: positional parameter %d: %w", i+1, err)
+		}
+		out[i] = driver.NamedValue{Ordinal: i + 1, Value: value}
 	}
-	return out
+	return out, nil
 }
 
 // executeQuery executes one or more MySQL statements and preserves the
@@ -748,7 +884,10 @@ func executeQuery(ctx context.Context, db *sql.DB, query string, args []any) (an
 }
 
 func executeMySQLStatement(ctx context.Context, raw any, statement mysqlStatement, args []any) (any, error) {
-	namedArgs := driverNamedValues(args)
+	namedArgs, err := driverNamedValues(args)
+	if err != nil {
+		return nil, err
+	}
 	if statement.returnsRows {
 		queryer, ok := raw.(driver.QueryerContext)
 		if !ok {
