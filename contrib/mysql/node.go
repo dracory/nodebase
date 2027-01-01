@@ -34,6 +34,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -902,7 +903,15 @@ func executeQuery(ctx context.Context, db *sql.DB, query string, args []any) (an
 	offset := 0
 	for _, statement := range statements {
 		end := offset + statement.placeholders
-		statementResult, err := executeMySQLStatement(ctx, conn, statement, args[offset:end])
+		statementText, statementArgs, expandErr := expandMySQLListValues(statement.text, args[offset:end])
+		if expandErr != nil {
+			return nil, expandErr
+		}
+		statementResult, err := executeMySQLStatement(ctx, conn, mysqlStatement{
+			text:         statementText,
+			placeholders: len(statementArgs),
+			returnsRows:  statement.returnsRows,
+		}, statementArgs)
 		if err != nil {
 			return nil, err
 		}
@@ -913,6 +922,115 @@ func executeQuery(ctx context.Context, db *sql.DB, query string, args []any) (an
 		return results[0], nil
 	}
 	return results, nil
+}
+
+// expandMySQLListValues mirrors mysql2 query formatting: a positional
+// array value expands into one placeholder per element rather than being
+// rejected as an unsupported driver type. Scanning is lexical so question
+// marks in strings, quoted identifiers, and comments are left untouched.
+func expandMySQLListValues(query string, args []any) (string, []any, error) {
+	var b strings.Builder
+	expanded := make([]any, 0, len(args))
+	argIndex := 0
+	state := byte(0) // 0 normal, '\'', '"', '`', line comment 'l', block comment 'b'
+	for i := 0; i < len(query); i++ {
+		c := query[i]
+		var next byte
+		if i+1 < len(query) {
+			next = query[i+1]
+		}
+		switch state {
+		case '\'':
+			b.WriteByte(c)
+			if c == '\\' && i+1 < len(query) {
+				i++
+				b.WriteByte(query[i])
+			} else if c == '\'' {
+				state = 0
+			}
+			continue
+		case '"':
+			b.WriteByte(c)
+			if c == '\\' && i+1 < len(query) {
+				i++
+				b.WriteByte(query[i])
+			} else if c == '"' {
+				state = 0
+			}
+			continue
+		case '`':
+			b.WriteByte(c)
+			if c == '`' {
+				state = 0
+			}
+			continue
+		case 'l':
+			b.WriteByte(c)
+			if c == '\n' {
+				state = 0
+			}
+			continue
+		case 'b':
+			b.WriteByte(c)
+			if c == '*' && next == '/' {
+				i++
+				b.WriteByte(query[i])
+				state = 0
+			}
+			continue
+		}
+
+		if c == '\'' || c == '"' || c == '`' {
+			state = c
+			b.WriteByte(c)
+			continue
+		}
+		if c == '-' && next == '-' && i+2 < len(query) && (query[i+2] == ' ' || query[i+2] == '\t' || query[i+2] == '\n' || query[i+2] == '\r') {
+			state = 'l'
+			b.WriteByte(c)
+			continue
+		}
+		if c == '#' {
+			state = 'l'
+			b.WriteByte(c)
+			continue
+		}
+		if c == '/' && next == '*' {
+			state = 'b'
+			b.WriteByte(c)
+			continue
+		}
+		if c != '?' {
+			b.WriteByte(c)
+			continue
+		}
+		if argIndex >= len(args) {
+			return "", nil, fmt.Errorf("mysql: query has more positional parameters than supplied values")
+		}
+		value := reflect.ValueOf(args[argIndex])
+		if value.IsValid() && (value.Kind() == reflect.Slice || value.Kind() == reflect.Array) && value.Type().Elem().Kind() != reflect.Uint8 {
+			count := value.Len()
+			if count == 0 {
+				b.WriteString("NULL")
+			} else {
+				for j := 0; j < count; j++ {
+					if j > 0 {
+						b.WriteByte(',')
+					}
+					b.WriteByte('?')
+					expanded = append(expanded, value.Index(j).Interface())
+				}
+			}
+		} else {
+			b.WriteByte('?')
+			expanded = append(expanded, args[argIndex])
+		}
+		argIndex++
+	}
+	if argIndex != len(args) {
+		return "", nil, fmt.Errorf("mysql: query has fewer positional parameters than supplied values")
+	}
+	return b.String(), expanded, nil
 }
 
 // executeMySQLStatement uses database/sql rather than the raw driver so the

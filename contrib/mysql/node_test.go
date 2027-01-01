@@ -452,3 +452,16 @@ func TestBuildConnectionSpecLegacyCharsetDisablesInterpolation(t *testing.T) {
 		t.Fatalf("connector setup rejected legacy charset: %v", err)
 	}
 }
+
+func TestExpandMySQLListValuesExpandsSlices(t *testing.T) {
+	query, args, err := expandMySQLListValues("SELECT * FROM t WHERE id IN (?) AND note = '?' AND other = ?", []any{[]any{1, 2}, "x"})
+	if err != nil {
+		t.Fatalf("expandMySQLListValues: %v", err)
+	}
+	if query != "SELECT * FROM t WHERE id IN (?,?) AND note = '?' AND other = ?" {
+		t.Fatalf("query rewritten to %q", query)
+	}
+	if len(args) != 3 || args[0] != 1 || args[1] != 2 || args[2] != "x" {
+		t.Fatalf("args rewritten to %#v", args)
+	}
+}
