@@ -828,3 +828,25 @@ func TestExecuteQueryNamedParamsTrackParameterizedSQLMode(t *testing.T) {
 		t.Fatalf("expanded insert = %q, want %q", conn.execs[1], want)
 	}
 }
+
+func TestExecuteQueryNamedSQLModeControlsLaterStatementSplitting(t *testing.T) {
+	conn := &fakeMySQLConn{queryRows: []driver.Rows{
+		&fakeMySQLRows{cols: []string{"sql_mode"}, values: [][]driver.Value{{[]byte("NO_BACKSLASH_ESCAPES")}}},
+		&fakeMySQLRows{cols: []string{"note", "label"}, values: [][]driver.Value{{[]byte("it's; ready"), []byte("x")}}},
+	}}
+	_, err := executeQuery(context.Background(), fakeMySQLDB(conn),
+		"SET SESSION sql_mode=:mode; SELECT 'it\\'s; ready' AS note, :label AS label",
+		nil,
+		map[string]any{"mode": "", "label": "x"},
+	)
+	if err != nil {
+		t.Fatalf("executeQuery: %v", err)
+	}
+	if len(conn.execs) != 1 || len(conn.queries) != 2 {
+		t.Fatalf("execs = %#v queries = %#v", conn.execs, conn.queries)
+	}
+	want := `SELECT 'it\'s; ready' AS note, 'x' AS label`
+	if conn.queries[1] != want {
+		t.Fatalf("select = %q, want %q", conn.queries[1], want)
+	}
+}

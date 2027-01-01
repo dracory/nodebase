@@ -807,3 +807,58 @@ func TestParseFeedAtomSourceAuthorBeatsFeedAuthor(t *testing.T) {
 		t.Fatalf("source author = %+v", feed.Items[0].Authors[0])
 	}
 }
+
+func TestParseFeedMediaRSSRootLevelItemNamespaceChecked(t *testing.T) {
+	const input = `<rss version="2.0" xmlns:m="http://search.yahoo.com/mrss/"><channel>
+		<title>F</title><link>https://example.com/</link>
+		<item><title>Channel</title><link>https://example.com/channel</link>
+			<m:content url="https://example.com/channel-media" type="video/mp4"/>
+		</item>
+	</channel>
+	<item xmlns:media="https://publisher.example/custom"><title>Root</title><link>https://example.com/root</link>
+		<media:content url="https://example.com/foreign-root" type="video/mp4"/>
+		<m:content url="https://example.com/root-media" type="video/mp4"/>
+	</item></rss>`
+	feed, err := parseFeed([]byte(input))
+	if err != nil {
+		t.Fatalf("parseFeed: %v", err)
+	}
+	if len(feed.Items) != 2 {
+		t.Fatalf("items = %d", len(feed.Items))
+	}
+	if len(feed.Items[0].Media) != 1 || feed.Items[0].Media[0].URL != "https://example.com/channel-media" {
+		t.Fatalf("channel media = %+v", feed.Items[0].Media)
+	}
+	if len(feed.Items[1].Media) != 1 || feed.Items[1].Media[0].URL != "https://example.com/root-media" {
+		t.Fatalf("root media = %+v", feed.Items[1].Media)
+	}
+}
+
+func TestParseFeedMediaRSSRootLevelItemOrderedAfterChannelItem(t *testing.T) {
+	const input = `<rss version="2.0" xmlns:m="http://search.yahoo.com/mrss/">
+	<item><title>Root</title><link>https://example.com/root</link>
+		<m:content url="https://example.com/root-media" type="video/mp4"/>
+	</item>
+	<channel>
+		<title>F</title><link>https://example.com/</link>
+		<item><title>Channel</title><link>https://example.com/channel</link>
+			<m:content url="https://example.com/channel-media" type="video/mp4"/>
+		</item>
+	</channel></rss>`
+	feed, err := parseFeed([]byte(input))
+	if err != nil {
+		t.Fatalf("parseFeed: %v", err)
+	}
+	if len(feed.Items) != 2 {
+		t.Fatalf("items = %d", len(feed.Items))
+	}
+	if stringValue(feed.Items[0].Title) != "Channel" || stringValue(feed.Items[1].Title) != "Root" {
+		t.Fatalf("item order = %q then %q", stringValue(feed.Items[0].Title), stringValue(feed.Items[1].Title))
+	}
+	if len(feed.Items[0].Media) != 1 || feed.Items[0].Media[0].URL != "https://example.com/channel-media" {
+		t.Fatalf("first media = %+v", feed.Items[0].Media)
+	}
+	if len(feed.Items[1].Media) != 1 || feed.Items[1].Media[0].URL != "https://example.com/root-media" {
+		t.Fatalf("second media = %+v", feed.Items[1].Media)
+	}
+}

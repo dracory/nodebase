@@ -499,6 +499,7 @@ func mediaRSSItems(feed *gofeed.Feed, input []byte) [][]feedMedia {
 type mediaScanItem struct {
 	directContentValid []bool
 	groups             []mediaScanGroup
+	rootLevel          bool
 }
 
 type mediaScanGroup struct {
@@ -612,6 +613,22 @@ func scanMediaRSSNamespaces(input []byte, feedType string) ([]mediaScanItem, boo
 			return nil, false
 		}
 		if event == xpp.EndDocument {
+			if feedType == "rss" {
+				// gofeed appends items directly below the RSS root after the
+				// channel items even when the XML places the root item first.
+				ordered := make([]mediaScanItem, 0, len(out))
+				for _, item := range out {
+					if !item.rootLevel {
+						ordered = append(ordered, item)
+					}
+				}
+				for _, item := range out {
+					if item.rootLevel {
+						ordered = append(ordered, item)
+					}
+				}
+				out = ordered
+			}
 			return out, true
 		}
 		switch event {
@@ -636,7 +653,7 @@ func scanMediaRSSNamespaces(input []byte, feedType string) ([]mediaScanItem, boo
 		}
 		if isFeedItemStart(feedType, name, space, parent, root) {
 			frame.itemIndex = len(out)
-			out = append(out, mediaScanItem{})
+			out = append(out, mediaScanItem{rootLevel: isRSSRootLevelItem(feedType, name, space, parent, root)})
 			stack = append(stack, frame)
 			continue
 		}
@@ -682,9 +699,13 @@ func isFeedItemStart(feedType, name, space string, parent, root mediaScanFrame) 
 		if parent.name == "channel" && strings.EqualFold(root.name, "rss") {
 			return true
 		}
-		return parent.name == root.name && strings.EqualFold(root.name, "rdf")
+		return parent.name == root.name && (strings.EqualFold(root.name, "rdf") || strings.EqualFold(root.name, "rss"))
 	}
 	return false
+}
+
+func isRSSRootLevelItem(feedType, name, space string, parent, root mediaScanFrame) bool {
+	return feedType == "rss" && name == "item" && isRSSItemNamespace(space) && parent.name == root.name && strings.EqualFold(root.name, "rss")
 }
 
 func isAtomNamespace(space string) bool {

@@ -787,6 +787,10 @@ type mysqlStatement struct {
 
 func splitMySQLStatements(query string, noBackslashEscapesOption ...bool) []mysqlStatement {
 	noBackslashEscapes := len(noBackslashEscapesOption) > 0 && noBackslashEscapesOption[0]
+	return splitMySQLStatementsWithNamed(query, nil, noBackslashEscapes)
+}
+
+func splitMySQLStatementsWithNamed(query string, named map[string]any, noBackslashEscapes bool) []mysqlStatement {
 	var out []mysqlStatement
 	var b strings.Builder
 	placeholders := 0
@@ -896,7 +900,14 @@ func splitMySQLStatements(query string, noBackslashEscapesOption ...bool) []mysq
 			}
 			if text != "" {
 				out = append(out, mysqlStatement{text: text, placeholders: placeholders, returnsRows: mysqlStatementReturnsRows(text), noBackslashEscapes: noBackslashEscapes})
-				if mode, changed := mysqlStatementSQLMode(text, noBackslashEscapes); changed {
+				modeText := text
+				if named != nil {
+					// A named sql_mode value changes how the remainder of the
+					// raw batch must be lexed. Resolve just this completed SET
+					// statement before scanning later statement boundaries.
+					modeText = expandNamedParams(text, named, noBackslashEscapes)
+				}
+				if mode, changed := mysqlStatementSQLMode(modeText, noBackslashEscapes); changed {
 					noBackslashEscapes = mode
 				}
 			}
@@ -1405,7 +1416,7 @@ func executeQuery(ctx context.Context, db *sql.DB, query string, args []any, nam
 			return nil, fmt.Errorf("mysql: determine session sql_mode before parsing query: %w", err)
 		}
 	}
-	statements := splitMySQLStatements(query, noBackslashEscapes)
+	statements := splitMySQLStatementsWithNamed(query, named, noBackslashEscapes)
 	if len(statements) == 0 {
 		return nil, fmt.Errorf("mysql: empty query")
 	}
@@ -1433,10 +1444,10 @@ func executeQuery(ctx context.Context, db *sql.DB, query string, args []any, nam
 			// effect at that point in the batch. A SET sql_mode statement can
 			// itself be parameterized, so mode tracking is updated from the
 			// expanded statement below rather than only from the raw batch.
-			statementText = expandNamedParams(statementText, named, currentNoBackslashEscapes)
+			statementText = expandNamedParams(statementText, named, statement.noBackslashEscapes)
 			statementArgs = nil
 		}
-		statementText, statementArgs, expandErr := expandMySQLListValues(statementText, statementArgs, currentNoBackslashEscapes)
+		statementText, statementArgs, expandErr := expandMySQLListValues(statementText, statementArgs, statement.noBackslashEscapes)
 		if expandErr != nil {
 			return nil, expandErr
 		}
