@@ -512,6 +512,27 @@ func TestParseFeedMediaRSSUnicodeNamespacePrefix(t *testing.T) {
 	}
 }
 
+func TestParseFeedMediaRSSRewriteLeavesQuotedDeclarationInCDATA(t *testing.T) {
+	quoted := `<rss version="2.0" xmlns:média="https://search.yahoo.com/mrss/"><channel>
+		<title>F</title><link>https://example.com/</link>
+		<item><title>E</title><link>https://example.com/e</link>
+			<description><![CDATA[<rss xmlns:média="https://search.yahoo.com/mrss/">]]></description>
+			<média:content url="https://example.com/video.mp4" type="video/mp4"/>
+		</item>
+	</channel></rss>`
+	feed, err := parseFeed([]byte(quoted))
+	if err != nil {
+		t.Fatalf("parseFeed: %v", err)
+	}
+	if len(feed.Items) != 1 || len(feed.Items[0].Media) != 1 {
+		t.Fatalf("unicode-prefix media missing: %+v", feed.Items)
+	}
+	want := `<rss xmlns:média="https://search.yahoo.com/mrss/">`
+	if got := stringValue(feed.Items[0].Description); got != want {
+		t.Fatalf("description rewritten to %q", got)
+	}
+}
+
 func TestParseFeedRejectsNonFeed(t *testing.T) {
 	if _, err := parseFeed([]byte(`{"not":"a feed"}`)); err == nil {
 		t.Fatal("expected error for non-feed document")

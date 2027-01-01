@@ -301,7 +301,86 @@ var mediaRSSHTTPSNamespaceAttrs = []*regexp.Regexp{
 // independent of the feed's chosen prefix. Only xmlns attribute values are
 // rewritten; the same URL in a link, identifier, or text remains unchanged.
 func canonicalMediaRSSInput(data []byte) []byte {
-	out := data
+	var out bytes.Buffer
+	for i := 0; i < len(data); {
+		if data[i] != '<' || i+1 >= len(data) {
+			out.WriteByte(data[i])
+			i++
+			continue
+		}
+		end := i + 1
+		startTag := true
+		switch {
+		case bytes.HasPrefix(data[i:], []byte("<!--")):
+			startTag = false
+			end = bytes.Index(data[i+4:], []byte("-->"))
+			if end < 0 {
+				return data
+			}
+			end += i + 7
+		case bytes.HasPrefix(data[i:], []byte("<![CDATA[")):
+			startTag = false
+			end = bytes.Index(data[i+9:], []byte("]]>"))
+			if end < 0 {
+				return data
+			}
+			end += i + 12
+		case bytes.HasPrefix(data[i:], []byte("<?")):
+			startTag = false
+			end = bytes.Index(data[i+2:], []byte("?>"))
+			if end < 0 {
+				return data
+			}
+			end += i + 4
+		case bytes.HasPrefix(data[i:], []byte("</")):
+			startTag = false
+			end = bytes.IndexByte(data[i:], '>')
+			if end < 0 {
+				return data
+			}
+			end += i + 1
+		case bytes.HasPrefix(data[i:], []byte("<!")):
+			startTag = false
+			end = bytes.IndexByte(data[i:], '>')
+			if end < 0 {
+				return data
+			}
+			end += i + 1
+		default:
+			quote := byte(0)
+			for j := i + 1; j < len(data); j++ {
+				c := data[j]
+				if quote != 0 {
+					if c == quote {
+						quote = 0
+					}
+					continue
+				}
+				if c == '"' || c == '\'' {
+					quote = c
+					continue
+				}
+				if c == '>' {
+					end = j + 1
+					break
+				}
+			}
+			if end <= i+1 {
+				return data
+			}
+		}
+		segment := data[i:end]
+		if startTag {
+			segment = rewriteMediaRSSNamespaceAttrs(segment)
+		}
+		out.Write(segment)
+		i = end
+	}
+	return out.Bytes()
+}
+
+func rewriteMediaRSSNamespaceAttrs(tag []byte) []byte {
+	out := tag
 	for _, pattern := range mediaRSSHTTPSNamespaceAttrs {
 		out = pattern.ReplaceAllFunc(out, func(match []byte) []byte {
 			return bytes.Replace(match, []byte("https://"), []byte("http://"), 1)
