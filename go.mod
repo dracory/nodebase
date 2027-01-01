@@ -8,8 +8,8 @@ require (
 	github.com/coder/websocket v1.8.17
 	github.com/dop251/goja v0.0.0-20261231123138-920737dd7ef2
 	github.com/dracory/llm v1.10.0
-	github.com/dracory/neat v0.69.0
-	github.com/dracory/nodestore v0.32.1
+	github.com/dracory/neat v0.71.0
+	github.com/dracory/nodestore v0.36.0
 	github.com/eclipse/paho.mqtt.golang v1.5.2
 	github.com/emersion/go-imap v1.2.1
 	github.com/go-sql-driver/mysql v1.11.0
@@ -17,12 +17,15 @@ require (
 	github.com/jung-kurt/gofpdf/v2 v2.17.3
 	github.com/kentonium3/rrule-go v1.15.0
 	github.com/ledongthuc/pdf v0.0.0-20261209143936-5d80f2d4399e
+	github.com/mmcdole/gofeed v1.7.0
+	github.com/mmcdole/goxpp/v2 v2.0.0
 	github.com/pdfcpu/pdfcpu v0.16.4
 	github.com/pkg/sftp v1.13.13
 	github.com/spf13/cast v1.11.0
 	github.com/xiatechs/jsonata-go v1.8.8
 	golang.org/x/crypto v0.62.0
 	golang.org/x/net v0.65.0
+	golang.org/x/text v0.45.0
 	gopkg.in/yaml.v3 v3.0.1
 )
 
@@ -40,7 +43,7 @@ require (
 	github.com/clipperhouse/uax29/v2 v2.7.0 // indirect
 	github.com/dlclark/regexp2/v2 v2.19.0 // indirect
 	github.com/dracory/dataobject v1.8.1 // indirect
-	github.com/dracory/entitystore v1.28.3 // indirect
+	github.com/dracory/entitystore v1.29.2 // indirect
 	github.com/dromara/carbon/v2 v2.7.3 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/emersion/go-sasl v0.0.0-20241020182733-b788ff22d5a6 // indirect
@@ -81,7 +84,6 @@ require (
 	golang.org/x/oauth2 v0.38.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect
-	golang.org/x/text v0.45.0 // indirect
 	golang.org/x/time v0.16.0 // indirect
 	google.golang.org/api v0.319.0 // indirect
 	google.golang.org/genai v1.85.0 // indirect

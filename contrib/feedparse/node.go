@@ -179,7 +179,9 @@ func (n *Node) loop(ctx context.Context, interval time.Duration) {
 	for {
 		select {
 		case <-ticker.C:
+			n.mu.Lock()
 			n.doneFirst = true
+			n.mu.Unlock()
 			n.fetch(ctx)
 		case <-ctx.Done():
 			return
@@ -226,7 +228,7 @@ func (n *Node) fetch(ctx context.Context) {
 		n.emitEvent("error", "feedparse: failed fetch "+n.config.URL)
 		return
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		n.emitEvent("error", fmt.Sprintf("feedparse: bad status %d for %s", resp.StatusCode, n.config.URL))
 		return
@@ -236,7 +238,7 @@ func (n *Node) fetch(ctx context.Context) {
 		n.emitEvent("error", "feedparse: failed fetch "+n.config.URL)
 		return
 	}
-	items, err := parseFeed(body)
+	feed, err := parseFeed(body)
 	if err != nil {
 		n.emitEvent("error", "feedparse: failed parse "+n.config.URL)
 		return
@@ -244,34 +246,53 @@ func (n *Node) fetch(ctx context.Context) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.config.SendArray {
-		// Contrib parity: msg.payload becomes the articles array.
-		msg := nodestore.NewMessage().SetPayload(items)
+		// Contrib parity: the whole feed object is the message. In the
+		// nodestore envelope, Node-RED's top-level message properties live in
+		// metadata, so meta/items/title/etc. remain visible downstream.
+		msg := nodestore.NewMessage().SetMetadata(jsonObject(feed))
 		n.emit(msg)
 		return
 	}
 	ignoreFirst := n.config.IgnoreFirst && !n.doneFirst
-	for _, item := range items {
-		ms := publishedMillis(item.Published)
-		if prev, ok := n.seen[item.ID]; ok && (prev == 0 || prev == ms) {
+	for _, item := range feed.Items {
+		ms := publishedMillis(stringValue(item.Published))
+		// The wire id remains null when the source item has no GUID, but the
+		// internal dedupe key falls back to the article URL. Prefixes keep a
+		// literal GUID and a URL-shaped GUID in separate namespaces.
+		key := "id:" + stringValue(item.ID)
+		if item.ID == nil {
+			key = "url:" + stringValue(item.URL)
+		}
+		if prev, ok := n.seen[key]; ok && (prev == 0 || prev == ms) {
 			continue
 		}
-		n.seen[item.ID] = ms
+		n.seen[key] = ms
 		if ignoreFirst {
 			continue
 		}
-		article, _ := json.Marshal(item)
-		var articleMap map[string]any
-		_ = json.Unmarshal(article, &articleMap)
 		msg := nodestore.NewMessage().
-			SetPayload(item.Description).
+			SetPayload(stringValue(item.Description)).
 			SetMetadata(map[string]any{
-				"article": articleMap,
-				"topic":   item.Title,
-				"link":    item.URL,
+				"article": jsonObject(item),
+				"topic":   stringValue(item.Title),
+				"link":    stringValue(item.URL),
 				"feed":    n.config.URL,
 			})
 		n.emit(msg)
 	}
+}
+
+// jsonObject round-trips the normalized feed/item structs so the emitted
+// message contains plain JSON values exactly as JSON.stringify(feed) did in
+// the JavaScript implementation, including explicit null fields.
+func jsonObject(value any) map[string]any {
+	encoded, _ := json.Marshal(value)
+	var object map[string]any
+	_ = json.Unmarshal(encoded, &object)
+	if object == nil {
+		object = map[string]any{}
+	}
+	return object
 }
 
 func (n *Node) emit(msg nodestore.MessageInterface) {

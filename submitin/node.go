@@ -214,17 +214,22 @@ func (n *SubmitNode) mountShared(pattern string, params []string) (nodestore.Mes
 		return nil, fmt.Errorf("listener \"main\" requires a shared HTTP router on the host (host.SharedHTTPRouter()) — none is installed")
 	}
 	full := http.MethodPost + " " + pattern
-	if err := n.host.SharedHTTPRouter().Handle(full, http.HandlerFunc(n.handleRequest)); err != nil {
-		return nil, fmt.Errorf("cannot mount submit route %q on the shared listener: %w", full, err)
-	}
+	router := n.host.SharedHTTPRouter()
+
+	// Serialize registration and hold the lock until after params are
+	// visible: Handle publishes the route immediately, so assigning params
+	// after registration lets an early request race activation.
 	n.serverMu.Lock()
 	defer n.serverMu.Unlock()
 	if n.mounted != "" {
-		n.host.SharedHTTPRouter().Unregister(full)
 		return nil, fmt.Errorf("submit listener already mounted")
 	}
-	n.params = params
-	n.router = n.host.SharedHTTPRouter()
+	n.params = append([]string(nil), params...)
+	if err := router.Handle(full, http.HandlerFunc(n.handleRequest)); err != nil {
+		n.params = nil
+		return nil, fmt.Errorf("cannot mount submit route %q on the shared listener: %w", full, err)
+	}
+	n.router = router
 	n.mounted = full
 	return nodestore.NewMessage().SetPayload(map[string]interface{}{"status": "listening", "listener": "main"}).SetTimestamp(time.Now()), nil
 }
@@ -305,9 +310,12 @@ func (n *SubmitNode) handleRequest(w http.ResponseWriter, r *http.Request) {
 		"submittedAt": time.Now().UTC().Format(time.RFC3339Nano),
 		"remoteAddr":  r.RemoteAddr,
 	}
-	if len(n.params) > 0 {
-		params := make(map[string]string, len(n.params))
-		for _, p := range n.params {
+	n.serverMu.Lock()
+	routeParams := append([]string(nil), n.params...)
+	n.serverMu.Unlock()
+	if len(routeParams) > 0 {
+		params := make(map[string]string, len(routeParams))
+		for _, p := range routeParams {
 			params[p] = r.PathValue(p)
 		}
 		submit["params"] = params

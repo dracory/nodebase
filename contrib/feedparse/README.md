@@ -21,6 +21,6 @@ This node is registered as `feedparse` and runs as part of a workflow. Its exact
 ## Implementation
 
 - `node.go` contains the executor, validation, schema, and registration.
-- `feed.go` contains the stdlib XML feed parser.
+- `feed.go` maps the established `gofeed` RSS/Atom parser into the Node-RED contrib wire shape.
 - `editor.html` contains the editor integration.
 - `feed_test.go`, when present, contains behavioral tests.
