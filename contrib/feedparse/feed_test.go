@@ -272,6 +272,44 @@ func TestFetchItemsWithoutGUIDUseLinkDedupeKeys(t *testing.T) {
 	}
 }
 
+func TestParseFeedMediaRSSHTTPSNamespaceAlias(t *testing.T) {
+	const aliasedHTTPS = `<rss version="2.0" xmlns:m="https://search.yahoo.com/mrss/"><channel>
+		<title>F</title><link>https://example.com/</link>
+		<item><title>E</title><link>https://example.com/e</link>
+			<m:content url="https://example.com/video.mp4" type="video/mp4"/>
+		</item>
+	</channel></rss>`
+	feed, err := parseFeed([]byte(aliasedHTTPS))
+	if err != nil {
+		t.Fatalf("parseFeed: %v", err)
+	}
+	if len(feed.Items) != 1 || len(feed.Items[0].Media) != 1 {
+		t.Fatalf("media shape = %+v, want HTTPS media namespace attachment", feed.Items)
+	}
+	if got := feed.Items[0].Media[0].URL; got != "https://example.com/video.mp4" {
+		t.Fatalf("media url = %q", got)
+	}
+}
+
+func TestParseFeedMediaRSSHTTPNamespaceAlias(t *testing.T) {
+	const aliasedHTTP = `<rss version="2.0" xmlns:m="http://search.yahoo.com/mrss/"><channel>
+		<title>F</title><link>https://example.com/</link>
+		<item><title>E</title><link>https://example.com/e</link>
+			<m:content url="https://example.com/audio.mp3" type="audio/mpeg"/>
+		</item>
+	</channel></rss>`
+	feed, err := parseFeed([]byte(aliasedHTTP))
+	if err != nil {
+		t.Fatalf("parseFeed: %v", err)
+	}
+	if len(feed.Items) != 1 || len(feed.Items[0].Media) != 1 {
+		t.Fatalf("media shape = %+v, want HTTP media namespace attachment", feed.Items)
+	}
+	if got := feed.Items[0].Media[0].URL; got != "https://example.com/audio.mp3" {
+		t.Fatalf("media url = %q", got)
+	}
+}
+
 func TestParseFeedRejectsNonFeed(t *testing.T) {
 	if _, err := parseFeed([]byte(`{"not":"a feed"}`)); err == nil {
 		t.Fatal("expected error for non-feed document")

@@ -41,7 +41,7 @@ import (
 
 	"github.com/dracory/nodebase"
 	nodestore "github.com/dracory/nodestore"
-	_ "github.com/go-sql-driver/mysql" // registers the "mysql" database/sql driver
+	mysqlDriver "github.com/go-sql-driver/mysql"
 )
 
 //go:embed editor.html
@@ -69,6 +69,8 @@ func init() {
 						"enum":        []string{"true", "false", "skip-verify", "preferred"},
 						"description": "true verifies the server certificate (default); false disables encryption; skip-verify encrypts without certificate verification; preferred uses TLS only when advertised and does not verify the server certificate",
 					},
+					"user":     map[string]interface{}{"type": "string", "title": "User", "format": "credential"},
+					"password": map[string]interface{}{"type": "string", "title": "Password", "format": "credential"},
 				},
 			},
 			EditorHTML: editorHTML,
@@ -96,10 +98,8 @@ func init() {
 						"enum":        []string{"true", "false", "skip-verify", "preferred"},
 						"description": "true verifies the server certificate (default); false disables encryption; skip-verify encrypts without certificate verification; preferred uses TLS only when advertised and does not verify the server certificate",
 					},
-					"user": map[string]interface{}{"type": "string", "title": "User"},
-					"password": map[string]interface{}{
-						"type": "string", "title": "Password",
-					},
+					"user":     map[string]interface{}{"type": "string", "title": "User", "format": "credential"},
+					"password": map[string]interface{}{"type": "string", "title": "Password", "format": "credential"},
 					"mydb": map[string]interface{}{
 						"type":        "string",
 						"title":       "MySQL Config (legacy)",
@@ -231,11 +231,11 @@ func (n *QueryNode) Execute(ctx context.Context, input nodestore.MessageInterfac
 	if input == nil {
 		return nil, fmt.Errorf("mysql: nil input message")
 	}
-	dsn, err := n.resolveDSN()
+	spec, err := n.resolveConnection()
 	if err != nil {
 		return nil, err
 	}
-	db, err := poolFor(dsn)
+	db, err := poolFor(spec)
 	if err != nil {
 		return nil, err
 	}
@@ -267,10 +267,10 @@ func (n *QueryNode) Execute(ctx context.Context, input nodestore.MessageInterfac
 	return input.SetPayload(rows), nil
 }
 
-// resolveDSN merges inline config fields with an optional referenced
+// resolveConnection merges inline config fields with an optional referenced
 // MySQLdatabase config node (legacy mydb path). Credentials resolve
 // only through the node credential store — no env-var fallback.
-func (n *QueryNode) resolveDSN() (string, error) {
+func (n *QueryNode) resolveConnection() (connectionSpec, error) {
 	fields := map[string]any{
 		"host":     n.config.Host,
 		"port":     string(n.config.Port),
@@ -284,7 +284,7 @@ func (n *QueryNode) resolveDSN() (string, error) {
 	if n.config.MyDB != "" {
 		cfgNode, ok := lookupConfigNode(n.host, n.workflowID, n.config.MyDB)
 		if !ok || cfgNode == nil {
-			return "", fmt.Errorf("mysql: config node %q not found", n.config.MyDB)
+			return connectionSpec{}, fmt.Errorf("mysql: config node %q not found", n.config.MyDB)
 		}
 		d := cfgNode.GetData()
 		for _, k := range []string{"host", "port", "db", "tz", "charset", "tlsMode", "user", "password"} {
@@ -297,23 +297,30 @@ func (n *QueryNode) resolveDSN() (string, error) {
 	// it is the contrib source of truth; inline fields are the import
 	// rewrite's materialization of it. Credentials resolve only through
 	// the node credential store.
-	if _, err := normalizeTLSMode(stringOf(fields["tlsMode"])); err != nil {
-		return "", err
-	}
-	return buildDSN(fields), nil
+	return buildConnectionSpec(fields)
 }
 
-// poolFor builds (once) and returns the shared *sql.DB for a DSN.
-func poolFor(dsn string) (*sql.DB, error) {
-	if v, ok := pools.Load(dsn); ok {
+// connectionSpec carries the structured driver config used to open the
+// connector plus a deterministic cache key for pooling. Structured config is
+// required for fixed-offset locations: time.LoadLocation cannot parse
+// "+05:30", but a connector can use time.FixedZone directly.
+type connectionSpec struct {
+	key    string
+	config *mysqlDriver.Config
+}
+
+// poolFor builds (once) and returns the shared *sql.DB for a connection spec.
+func poolFor(spec connectionSpec) (*sql.DB, error) {
+	if v, ok := pools.Load(spec.key); ok {
 		return v.(*sql.DB), nil
 	}
-	db, err := sql.Open("mysql", dsn)
+	connector, err := mysqlDriver.NewConnector(spec.config)
 	if err != nil {
-		return nil, fmt.Errorf("mysql: open: %w", err)
+		return nil, fmt.Errorf("mysql: connector: %w", err)
 	}
+	db := sql.OpenDB(connector)
 	db.SetMaxOpenConns(10)
-	actual, _ := pools.LoadOrStore(dsn, db)
+	actual, _ := pools.LoadOrStore(spec.key, db)
 	return actual.(*sql.DB), nil
 }
 
@@ -330,34 +337,72 @@ func normalizeTLSMode(mode string) (string, error) {
 	}
 }
 
-// buildDSN converts connection fields to a go-sql-driver DSN.
-// tz "+00:00" maps to loc=UTC; other offsets pass through as fixed
-// zone offsets the driver understands via time.LoadLocation fallback.
-func buildDSN(d map[string]any) string {
+// buildConnectionSpec converts connection fields to structured
+// go-sql-driver configuration. tz accepts UTC/Z, IANA location names, and
+// fixed numeric offsets such as +05:30 or -04:00.
+func buildConnectionSpec(d map[string]any) (connectionSpec, error) {
 	host := stringOf(d["host"])
 	port := stringOf(d["port"])
 	if port == "" {
 		port = "3306"
 	}
-	user := stringOf(d["user"])
-	pass := stringOf(d["password"])
-	dbName := stringOf(d["db"])
 	charset := strings.ToLower(stringOf(d["charset"]))
 	if charset == "" {
 		charset = "utf8mb4"
 	}
-	loc := "UTC"
-	if tz := stringOf(d["tz"]); tz != "" && tz != "+00:00" && tz != "Z" {
-		loc = tz
-	}
 	tlsMode, err := normalizeTLSMode(stringOf(d["tlsMode"]))
 	if err != nil {
-		// resolveDSN validates before calling buildDSN; keep the helper
-		// fail-closed for direct test/internal callers.
-		tlsMode = "true"
+		return connectionSpec{}, err
 	}
-	return fmt.Sprintf("%s:%s@tcp(%s:%s)/%s?charset=%s&parseTime=true&loc=%s&multiStatements=true&timeout=30s&tls=%s",
-		user, pass, host, port, dbName, charset, loc, tlsMode)
+	location, err := parseMySQLLocation(stringOf(d["tz"]))
+	if err != nil {
+		return connectionSpec{}, err
+	}
+
+	cfg := mysqlDriver.NewConfig()
+	cfg.User = stringOf(d["user"])
+	cfg.Passwd = stringOf(d["password"])
+	cfg.Net = "tcp"
+	cfg.Addr = host + ":" + port
+	cfg.DBName = stringOf(d["db"])
+	cfg.ParseTime = true
+	cfg.MultiStatements = true
+	cfg.Timeout = 30 * time.Second
+	cfg.TLSConfig = tlsMode
+	cfg.Loc = location
+	if err := cfg.Apply(mysqlDriver.Charset(charset, "")); err != nil {
+		return connectionSpec{}, fmt.Errorf("mysql: charset %q: %w", charset, err)
+	}
+
+	// FormatDSN is a deterministic pool key here, not the connection mechanism;
+	// append the exact zone name/offset because fixed-zone String values are not
+	// guaranteed to round-trip through textual DSN parsing.
+	key := fmt.Sprintf("%s|loc=%s", cfg.FormatDSN(), location.String())
+	return connectionSpec{key: key, config: cfg}, nil
+}
+
+func parseMySQLLocation(tz string) (*time.Location, error) {
+	switch strings.TrimSpace(tz) {
+	case "", "Z", "UTC", "+00:00", "-00:00":
+		return time.UTC, nil
+	}
+	tz = strings.TrimSpace(tz)
+	if len(tz) == 6 && (tz[0] == '+' || tz[0] == '-') && tz[3] == ':' {
+		hours, errHours := strconv.Atoi(tz[1:3])
+		minutes, errMinutes := strconv.Atoi(tz[4:6])
+		if errHours == nil && errMinutes == nil && hours <= 14 && minutes < 60 && (hours < 14 || minutes == 0) {
+			offset := hours*3600 + minutes*60
+			if tz[0] == '-' {
+				offset = -offset
+			}
+			return time.FixedZone(tz, offset), nil
+		}
+	}
+	location, err := time.LoadLocation(tz)
+	if err != nil {
+		return nil, fmt.Errorf("mysql: unsupported timezone %q (want UTC, an IANA location, or ±hh:mm)", tz)
+	}
+	return location, nil
 }
 
 // bindArgs mirrors the contrib: []any payload binds positionally,

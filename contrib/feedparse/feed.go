@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/xml"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -100,13 +101,14 @@ func parseFeed(data []byte) (feedDocument, error) {
 	if err != nil || parsed == nil || parsed.FeedType == "json" {
 		return feedDocument{}, errNotAFeed
 	}
+	mediaPrefixes := mediaRSSHTTPSPrefixes(data)
 	metaType := parsed.FeedType
 	if parsed.FeedType == "rss" {
 		if root := xmlRootName(data); root != "" {
 			metaType = root
 		}
 	}
-	return mapFeed(parsed, metaType), nil
+	return mapFeed(parsed, metaType, mediaPrefixes), nil
 }
 
 func xmlRootName(data []byte) string {
@@ -122,7 +124,7 @@ func xmlRootName(data []byte) string {
 	}
 }
 
-func mapFeed(feed *gofeed.Feed, metaType string) feedDocument {
+func mapFeed(feed *gofeed.Feed, metaType string, mediaPrefixes []string) feedDocument {
 	authors := mapAuthors(feed.Authors)
 	categories := mapCategories(feed.Categories)
 	doc := feedDocument{
@@ -154,6 +156,7 @@ func mapFeed(feed *gofeed.Feed, metaType string) feedDocument {
 		if item == nil {
 			continue
 		}
+		mergeMediaRSSNamespaceAliases(item.Extensions, mediaPrefixes)
 		mapped := mapItem(item, feed.Link)
 		if feed.FeedType == "atom" && itemIndex < len(atomEntries) {
 			mapped.Published = isoDate(atomEntries[itemIndex].PublishedParsed)
@@ -281,6 +284,44 @@ func cloneCategories(in []feedCategory) []feedCategory {
 	out := make([]feedCategory, len(in))
 	copy(out, in)
 	return out
+}
+
+var mediaRSSHTTPSNamespacePattern = regexp.MustCompile(`xmlns:([A-Za-z_][A-Za-z0-9_.-]*)\s*=\s*["']https://search\.yahoo\.com/mrss/["']`)
+
+func mediaRSSHTTPSPrefixes(data []byte) []string {
+	matches := mediaRSSHTTPSNamespacePattern.FindAllSubmatch(data, -1)
+	prefixes := make([]string, 0, len(matches))
+	seen := map[string]bool{}
+	for _, match := range matches {
+		prefix := string(match[1])
+		if !seen[prefix] {
+			seen[prefix] = true
+			prefixes = append(prefixes, prefix)
+		}
+	}
+	return prefixes
+}
+
+// mergeMediaRSSNamespaceAliases copies HTTPS Media RSS aliases into the
+// canonical media key. Gofeed canonicalizes the HTTP namespace itself but
+// preserves the document prefix for the HTTPS namespace accepted by the
+// reference parser.
+func mergeMediaRSSNamespaceAliases(extensions ext.Extensions, prefixes []string) {
+	for _, prefix := range prefixes {
+		if prefix == "media" {
+			continue
+		}
+		aliased, ok := extensions[prefix]
+		if !ok {
+			continue
+		}
+		if _, ok := extensions["media"]; !ok {
+			extensions["media"] = map[string][]ext.Extension{}
+		}
+		for name, elements := range aliased {
+			extensions["media"][name] = append(extensions["media"][name], elements...)
+		}
+	}
 }
 
 func mapMedia(item *gofeed.Item) []feedMedia {

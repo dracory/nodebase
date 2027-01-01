@@ -3,38 +3,87 @@ package mysql
 import (
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/dracory/nodebase"
 	nodestore "github.com/dracory/nodestore"
 )
 
-func TestBuildDSN(t *testing.T) {
-	dsn := buildDSN(map[string]any{
+func TestMySQLDatabaseSchemaExposesCredentials(t *testing.T) {
+	schema, ok := nodebase.NodeSchemaFor("MySQLdatabase")
+	if !ok {
+		t.Fatal("MySQLdatabase schema missing")
+	}
+	properties, _ := schema["properties"].(map[string]interface{})
+	for _, key := range []string{"user", "password"} {
+		field, _ := properties[key].(map[string]interface{})
+		if field["format"] != "credential" {
+			t.Fatalf("%s schema field = %+v, want credential format", key, field)
+		}
+	}
+}
+
+func TestBuildConnectionSpec(t *testing.T) {
+	spec, err := buildConnectionSpec(map[string]any{
 		"host": "db.example.com", "port": "3306", "db": "kuikie_live",
 		"user": "u", "password": "p", "charset": "UTF8", "tz": "+00:00",
 	})
-	want := "u:p@tcp(db.example.com:3306)/kuikie_live?charset=utf8&parseTime=true&loc=UTC&multiStatements=true&timeout=30s&tls=true"
-	if dsn != want {
-		t.Fatalf("dsn = %q", dsn)
+	if err != nil {
+		t.Fatalf("buildConnectionSpec: %v", err)
+	}
+	cfg := spec.config
+	if cfg.User != "u" || cfg.Passwd != "p" || cfg.Addr != "db.example.com:3306" || cfg.DBName != "kuikie_live" {
+		t.Fatalf("config = %+v", cfg)
+	}
+	if cfg.TLSConfig != "true" || cfg.Loc != time.UTC || !cfg.ParseTime || !cfg.MultiStatements || cfg.Timeout != 30*time.Second {
+		t.Fatalf("config options = %+v", cfg)
+	}
+	if !strings.Contains(spec.key, "charset=utf8") {
+		t.Fatalf("pool key does not retain normalized charset: %q", spec.key)
 	}
 }
 
-func TestBuildDSNDefaults(t *testing.T) {
-	dsn := buildDSN(map[string]any{"host": "h", "db": "d"})
-	if !strings.Contains(dsn, "@tcp(h:3306)/d?") || !strings.Contains(dsn, "charset=utf8mb4") {
-		t.Fatalf("dsn = %q", dsn)
+func TestBuildConnectionSpecDefaults(t *testing.T) {
+	spec, err := buildConnectionSpec(map[string]any{"host": "h", "db": "d"})
+	if err != nil {
+		t.Fatalf("buildConnectionSpec: %v", err)
+	}
+	if spec.config.Addr != "h:3306" || !strings.Contains(spec.key, "charset=utf8mb4") {
+		t.Fatalf("spec = %+v key %q", spec.config, spec.key)
 	}
 }
 
-func TestBuildDSNTLSModes(t *testing.T) {
+func TestBuildConnectionSpecTLSModes(t *testing.T) {
 	for _, mode := range []string{"true", "false", "skip-verify", "preferred"} {
-		dsn := buildDSN(map[string]any{"host": "h", "db": "d", "tlsMode": mode})
-		if !strings.Contains(dsn, "tls="+mode) {
-			t.Errorf("dsn for mode %q = %q", mode, dsn)
+		spec, err := buildConnectionSpec(map[string]any{"host": "h", "db": "d", "tlsMode": mode})
+		if err != nil || spec.config.TLSConfig != mode {
+			t.Errorf("mode %q spec=%+v err=%v", mode, spec.config, err)
 		}
 	}
-	dsn := buildDSN(map[string]any{"host": "h", "db": "d", "tlsMode": "invalid"})
-	if !strings.Contains(dsn, "tls=true") {
-		t.Fatalf("invalid direct tls mode should fail closed, dsn = %q", dsn)
+	if _, err := buildConnectionSpec(map[string]any{"host": "h", "db": "d", "tlsMode": "invalid"}); err == nil {
+		t.Fatal("invalid direct tls mode should fail closed")
+	}
+}
+
+func TestBuildConnectionSpecFixedOffsets(t *testing.T) {
+	for _, tc := range []struct {
+		tz     string
+		offset int
+	}{
+		{"+05:30", 5*3600 + 30*60},
+		{"-04:00", -4 * 3600},
+	} {
+		spec, err := buildConnectionSpec(map[string]any{"host": "h", "db": "d", "tz": tc.tz})
+		if err != nil {
+			t.Fatalf("buildConnectionSpec(%s): %v", tc.tz, err)
+		}
+		_, offset := time.Now().In(spec.config.Loc).Zone()
+		if offset != tc.offset || spec.config.Loc.String() != tc.tz {
+			t.Fatalf("tz %s location = %v offset %d", tc.tz, spec.config.Loc, offset)
+		}
+	}
+	if _, err := buildConnectionSpec(map[string]any{"host": "h", "db": "d", "tz": "+15:00"}); err == nil {
+		t.Fatal("invalid fixed offset should fail")
 	}
 }
 
