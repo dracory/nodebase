@@ -301,7 +301,8 @@ func (n *HTTPTrigger) handleRequest(w http.ResponseWriter, r *http.Request) {
 	// request body. The request object itself is msg.req (represented in
 	// metadata because the message envelope separates payload/metadata).
 	query := queryObject(r.URL.Query())
-	headers := headerObject(r.Header)
+	requestHeaders := redactCookieHeader(r.Header, redactedCookieNames(n.host))
+	headers := headerObject(requestHeaders)
 	params := map[string]string{}
 	n.serverMu.Lock()
 	routeParams := append([]string(nil), n.params...)
@@ -335,7 +336,7 @@ func (n *HTTPTrigger) handleRequest(w http.ResponseWriter, r *http.Request) {
 	payload.GetMetadata()["method"] = r.Method
 	payload.GetMetadata()["path"] = r.URL.Path
 	payload.GetMetadata()["query"] = r.URL.Query()
-	payload.GetMetadata()["headers"] = r.Header
+	payload.GetMetadata()["headers"] = requestHeaders
 	payload.GetMetadata()["remoteAddr"] = r.RemoteAddr
 	payload.GetMetadata()["req"] = map[string]interface{}{
 		"method":     r.Method,
@@ -343,7 +344,7 @@ func (n *HTTPTrigger) handleRequest(w http.ResponseWriter, r *http.Request) {
 		"query":      query,
 		"params":     params,
 		"headers":    headers,
-		"cookies":    requestCookies(r),
+		"cookies":    requestCookies(&http.Request{Header: requestHeaders}),
 		"remoteAddr": r.RemoteAddr,
 		"body":       requestData,
 	}
@@ -515,6 +516,62 @@ func headerObject(headers http.Header) map[string]interface{} {
 		}
 	}
 	return out
+}
+
+// redactedCookieNames resolves the optional host redaction seam. Hosts
+// implement RedactedHTTPRequestCookieNames when their session or other
+// credential-bearing cookies must not become workflow data.
+func redactedCookieNames(host nodebase.NodeHost) []string {
+	if host == nil {
+		return nil
+	}
+	redactor, ok := host.(interface{ RedactedHTTPRequestCookieNames() []string })
+	if !ok {
+		return nil
+	}
+	return redactor.RedactedHTTPRequestCookieNames()
+}
+
+// redactCookieHeader returns a copy of headers with exactly named cookies
+// removed. Other cookies remain visible in both the raw header metadata and
+// the flattened req.cookies shape.
+func redactCookieHeader(headers http.Header, names []string) http.Header {
+	filtered := headers.Clone()
+	if len(names) == 0 {
+		return filtered
+	}
+	blocked := make(map[string]struct{}, len(names))
+	for _, name := range names {
+		if name != "" {
+			blocked[name] = struct{}{}
+		}
+	}
+	if len(blocked) == 0 {
+		return filtered
+	}
+	values := filtered.Values("Cookie")
+	if len(values) == 0 {
+		return filtered
+	}
+	filtered.Del("Cookie")
+	for _, value := range values {
+		kept := []string{}
+		for _, part := range strings.Split(value, ";") {
+			trimmed := strings.TrimSpace(part)
+			if trimmed == "" {
+				continue
+			}
+			name, _, _ := strings.Cut(trimmed, "=")
+			if _, drop := blocked[name]; drop {
+				continue
+			}
+			kept = append(kept, trimmed)
+		}
+		if len(kept) > 0 {
+			filtered.Add("Cookie", strings.Join(kept, "; "))
+		}
+	}
+	return filtered
 }
 
 // requestCookies flattens the request's Cookie header into a
