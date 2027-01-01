@@ -507,7 +507,110 @@ func TestSplitMySQLStatementsCountsIdentifierPlaceholderOnce(t *testing.T) {
 }
 
 func TestBuildConnectionSpecAcceptsCollation(t *testing.T) {
-	if _, err := buildConnectionSpec(map[string]any{"host": "h", "db": "d", "charset": "utf8mb4_unicode_ci"}); err != nil {
+	spec, err := buildConnectionSpec(map[string]any{"host": "h", "db": "d", "charset": "utf8mb4_unicode_ci"})
+	if err != nil {
 		t.Fatalf("buildConnectionSpec: %v", err)
+	}
+	if spec.config.Collation != "utf8mb4_unicode_ci" || !strings.Contains(spec.key, "collation=utf8mb4_unicode_ci") {
+		t.Fatalf("collation not retained in config/pool key: %+v key %q", spec.config, spec.key)
+	}
+}
+
+func TestEscapeMySQLStringPreservesNonUTF8Bytes(t *testing.T) {
+	input := string([]byte{'c', 'a', 'f', 0xe9})
+	got := escapeMySQLString(input)
+	want := string([]byte{'\'', 'c', 'a', 'f', 0xe9, '\''})
+	if got != want {
+		t.Fatalf("escaped bytes = %v, want %v", []byte(got), []byte(want))
+	}
+}
+
+func TestWithParenthesizedMainQueryReturnsRows(t *testing.T) {
+	query := "WITH c AS (SELECT 1 AS n) (SELECT n FROM c)"
+	if !mysqlStatementReturnsRows(query) {
+		t.Fatal("parenthesized CTE main query should return rows")
+	}
+	if mysqlStatementReturnsRows("WITH c AS (SELECT 1) UPDATE orders SET id = 1") {
+		t.Fatal("WITH UPDATE should still be classified as a write")
+	}
+}
+
+func TestSplitMySQLStatementsProcedureWithoutOuterBegin(t *testing.T) {
+	parts := splitMySQLStatements("DROP PROCEDURE IF EXISTS p; CREATE PROCEDURE p() IF 1 = 1 THEN SELECT 1; END IF")
+	if len(parts) != 2 {
+		t.Fatalf("got %d statements: %#v", len(parts), parts)
+	}
+	if !strings.Contains(parts[1].text, "END IF") {
+		t.Fatalf("procedure truncated: %#v", parts[1].text)
+	}
+}
+
+func TestSplitMySQLStatementsQualifiedEndIdentifier(t *testing.T) {
+	parts := splitMySQLStatements("DROP PROCEDURE IF EXISTS p; CREATE PROCEDURE p() BEGIN SELECT t.end FROM t; END")
+	if len(parts) != 2 {
+		t.Fatalf("got %d statements: %#v", len(parts), parts)
+	}
+	if !strings.HasSuffix(parts[1].text, "END") {
+		t.Fatalf("procedure truncated: %#v", parts[1].text)
+	}
+}
+
+func TestDeleteQuotedTableReturningReturnsRows(t *testing.T) {
+	if !mysqlStatementReturnsRows("DELETE FROM `orders` RETURNING id") {
+		t.Fatal("DELETE from quoted table with RETURNING should return rows")
+	}
+	if mysqlStatementReturnsRows("DELETE FROM returning WHERE id = 1") {
+		t.Fatal("unquoted table named returning must not be a RETURNING clause")
+	}
+}
+
+func TestSplitMySQLStatementsNoBackslashEscapes(t *testing.T) {
+	query := "SELECT 'C:\\data\\', ?"
+	if parts := splitMySQLStatements(query); len(parts) != 1 || parts[0].placeholders != 0 {
+		t.Fatalf("default mode placeholders = %#v", parts)
+	}
+	parts := splitMySQLStatements(query, true)
+	if len(parts) != 1 || parts[0].placeholders != 1 {
+		t.Fatalf("NO_BACKSLASH_ESCAPES placeholders = %#v", parts)
+	}
+}
+
+func TestSplitMySQLStatementsTracksSQLModeChanges(t *testing.T) {
+	parts := splitMySQLStatements("SET sql_mode='NO_BACKSLASH_ESCAPES'; SELECT 'C:\\data\\', ?", false)
+	if len(parts) != 2 {
+		t.Fatalf("got %d statements: %#v", len(parts), parts)
+	}
+	if parts[1].placeholders != 1 || !parts[1].noBackslashEscapes {
+		t.Fatalf("mode-aware statement = %#v", parts[1])
+	}
+}
+
+func TestExecuteQueryReadsSQLModeForBackslashPlaceholders(t *testing.T) {
+	conn := &fakeMySQLConn{queryRows: []driver.Rows{
+		&fakeMySQLRows{cols: []string{"sql_mode"}, values: [][]driver.Value{{[]byte("NO_BACKSLASH_ESCAPES")}}},
+		&fakeMySQLRows{cols: []string{"n"}, values: [][]driver.Value{{int64(1)}}},
+	}}
+	query := "SELECT 'C:\\data\\', ?"
+	if _, err := executeQuery(context.Background(), fakeMySQLDB(conn), query, []any{1}); err != nil {
+		t.Fatalf("executeQuery: %v", err)
+	}
+	if len(conn.queries) != 2 || conn.queries[1] != query {
+		t.Fatalf("queries = %#v", conn.queries)
+	}
+	if len(conn.queryArgs) != 2 || len(conn.queryArgs[1]) != 1 {
+		t.Fatalf("query args = %#v", conn.queryArgs)
+	}
+}
+
+func TestExpandMySQLListValuesIdentifierList(t *testing.T) {
+	query, args, err := expandMySQLListValues("SELECT ?? FROM users WHERE id=?", []any{[]any{"id", "name"}, 7})
+	if err != nil {
+		t.Fatalf("expandMySQLListValues: %v", err)
+	}
+	if query != "SELECT `id`, `name` FROM users WHERE id=?" {
+		t.Fatalf("identifier list query = %q", query)
+	}
+	if len(args) != 1 || args[0] != 7 {
+		t.Fatalf("identifier list args = %#v", args)
 	}
 }

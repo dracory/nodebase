@@ -360,7 +360,7 @@ func buildConnectionSpec(d map[string]any) (connectionSpec, error) {
 		return connectionSpec{}, err
 	}
 
-	charset, err = normalizeMySQLCharsetList(charset)
+	charset, collation, err := normalizeMySQLCharsetList(charset)
 	if err != nil {
 		return connectionSpec{}, err
 	}
@@ -385,6 +385,7 @@ func buildConnectionSpec(d map[string]any) (connectionSpec, error) {
 	// backslash escaping is unsafe, so those connections use the prepared
 	// protocol instead of failing at connect time.
 	cfg.InterpolateParams = mysqlCharsetListSafeForInterpolation(charset)
+	cfg.Collation = collation
 	cfg.Timeout = 30 * time.Second
 	cfg.TLSConfig = tlsMode
 	cfg.Loc = location
@@ -405,27 +406,35 @@ func mysqlCharsetListSafeForInterpolation(charsets string) bool {
 	return true
 }
 
-func normalizeMySQLCharsetList(raw string) (string, error) {
+func normalizeMySQLCharsetList(raw string) (string, string, error) {
 	parts := strings.Split(raw, ",")
 	out := make([]string, 0, len(parts))
+	collation := ""
 	for _, part := range parts {
 		part = strings.ToLower(strings.TrimSpace(part))
 		// Node-RED configs sometimes carry a collation (utf8mb4_unicode_ci)
-		// in the charset field; the driver wants the charset name.
+		// in the charset field. Keep that collation for the connection while
+		// passing only the charset name in the driver's charset fallback list.
 		if strings.Count(part, "_") >= 2 {
+			explicit := part
 			part = strings.SplitN(part, "_", 2)[0]
+			if collation == "" {
+				collation = explicit
+			} else if collation != explicit {
+				return "", "", fmt.Errorf("mysql: charset list %q contains conflicting collations", raw)
+			}
 		}
 		if part == "" {
-			return "", fmt.Errorf("mysql: charset list %q contains an empty entry", raw)
+			return "", "", fmt.Errorf("mysql: charset list %q contains an empty entry", raw)
 		}
 		for _, r := range part {
 			if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '_' {
-				return "", fmt.Errorf("mysql: unsupported charset %q", part)
+				return "", "", fmt.Errorf("mysql: unsupported charset %q", part)
 			}
 		}
 		out = append(out, part)
 	}
-	return strings.Join(out, ","), nil
+	return strings.Join(out, ","), collation, nil
 }
 
 func parseMySQLLocation(tz string) (*time.Location, error) {
@@ -629,8 +638,9 @@ func escapeMySQLString(text string) string {
 	var b strings.Builder
 	b.Grow(len(text) + 2)
 	b.WriteByte('\'')
-	for _, r := range text {
-		switch r {
+	for i := 0; i < len(text); i++ {
+		c := text[i]
+		switch c {
 		case 0:
 			b.WriteString(`\0`)
 		case '\b':
@@ -650,7 +660,7 @@ func escapeMySQLString(text string) string {
 		case '\\':
 			b.WriteString(`\\`)
 		default:
-			b.WriteRune(r)
+			b.WriteByte(c)
 		}
 	}
 	b.WriteByte('\'')
@@ -679,22 +689,14 @@ func sortMySQLKeys(keys []string) {
 // lexical only: it understands strings, quoted identifiers, and comments so
 // semicolons and placeholders inside them do not affect batching.
 type mysqlStatement struct {
-	text         string
-	placeholders int
-	returnsRows  bool
+	text               string
+	placeholders       int
+	returnsRows        bool
+	noBackslashEscapes bool
 }
 
-func splitMySQLStatements(query string) []mysqlStatement {
-	// Procedure-like definitions contain semicolon-separated bodies. The
-	// server must parse those as one CREATE statement, so do not split them.
-	if isMySQLProgramDefinition(query) {
-		trimmed := strings.TrimSpace(query)
-		if trimmed == "" {
-			return nil
-		}
-		return []mysqlStatement{{text: trimmed, returnsRows: mysqlStatementReturnsRows(trimmed)}}
-	}
-
+func splitMySQLStatements(query string, noBackslashEscapesOption ...bool) []mysqlStatement {
+	noBackslashEscapes := len(noBackslashEscapesOption) > 0 && noBackslashEscapesOption[0]
 	var out []mysqlStatement
 	var b strings.Builder
 	placeholders := 0
@@ -708,26 +710,41 @@ func splitMySQLStatements(query string) []mysqlStatement {
 		switch state {
 		case '\'':
 			b.WriteByte(c)
-			if c == '\\' && i+1 < len(query) {
+			if c == '\\' && !noBackslashEscapes && i+1 < len(query) {
 				i++
 				b.WriteByte(query[i])
 			} else if c == '\'' {
-				state = 0
+				if next == '\'' {
+					i++
+					b.WriteByte(query[i])
+				} else {
+					state = 0
+				}
 			}
 			continue
 		case '"':
 			b.WriteByte(c)
-			if c == '\\' && i+1 < len(query) {
+			if c == '\\' && !noBackslashEscapes && i+1 < len(query) {
 				i++
 				b.WriteByte(query[i])
 			} else if c == '"' {
-				state = 0
+				if next == '"' {
+					i++
+					b.WriteByte(query[i])
+				} else {
+					state = 0
+				}
 			}
 			continue
 		case '`':
 			b.WriteByte(c)
 			if c == '`' {
-				state = 0
+				if next == '`' {
+					i++
+					b.WriteByte(query[i])
+				} else {
+					state = 0
+				}
 			}
 			continue
 		case 'l':
@@ -783,12 +800,15 @@ func splitMySQLStatements(query string) []mysqlStatement {
 			// compound body belong to the definition. Once the outermost BEGIN
 			// block closes, the semicolon terminates the CREATE statement and
 			// later batch statements must be split normally again.
-			if isMySQLProgramDefinition(text) && !mysqlProgramDefinitionComplete(text) {
+			if isMySQLProgramDefinition(text) && !mysqlProgramDefinitionComplete(text, noBackslashEscapes) {
 				b.WriteByte(c)
 				continue
 			}
 			if text != "" {
-				out = append(out, mysqlStatement{text: text, placeholders: placeholders, returnsRows: mysqlStatementReturnsRows(text)})
+				out = append(out, mysqlStatement{text: text, placeholders: placeholders, returnsRows: mysqlStatementReturnsRows(text), noBackslashEscapes: noBackslashEscapes})
+				if mode, changed := mysqlStatementSQLMode(text, noBackslashEscapes); changed {
+					noBackslashEscapes = mode
+				}
 			}
 			b.Reset()
 			placeholders = 0
@@ -798,9 +818,38 @@ func splitMySQLStatements(query string) []mysqlStatement {
 	}
 	text := strings.TrimSpace(b.String())
 	if text != "" {
-		out = append(out, mysqlStatement{text: text, placeholders: placeholders, returnsRows: mysqlStatementReturnsRows(text)})
+		out = append(out, mysqlStatement{text: text, placeholders: placeholders, returnsRows: mysqlStatementReturnsRows(text), noBackslashEscapes: noBackslashEscapes})
 	}
 	return out
+}
+
+func mysqlStatementSQLMode(statement string, noBackslashEscapesOption ...bool) (bool, bool) {
+	noBackslashEscapes := len(noBackslashEscapesOption) > 0 && noBackslashEscapesOption[0]
+	tokens := sqlLexTokens(statement, noBackslashEscapes)
+	if len(tokens) == 0 || tokens[0].kind != 'w' || tokens[0].text != "set" {
+		return false, false
+	}
+	for i, token := range tokens {
+		if token.kind != 'w' || token.text != "sql_mode" {
+			continue
+		}
+		for j := i + 1; j < len(tokens); j++ {
+			if (tokens[j].kind == 'p' && tokens[j].text == "=") || (tokens[j].kind == 'w' && tokens[j].text == "to") {
+				for k := j + 1; k < len(tokens); k++ {
+					if tokens[k].kind != 's' && tokens[k].kind != 'w' {
+						return false, false
+					}
+					value := strings.ToUpper(tokens[k].text)
+					return strings.Contains(value, "NO_BACKSLASH_ESCAPES"), true
+				}
+				return false, false
+			}
+			if tokens[j].kind == 'p' && tokens[j].text == "," {
+				break
+			}
+		}
+	}
+	return false, false
 }
 
 func isMySQLProgramDefinition(query string) bool {
@@ -817,43 +866,103 @@ func isMySQLProgramDefinition(query string) bool {
 	return false
 }
 
-func mysqlProgramDefinitionComplete(statement string) bool {
-	words := sqlWords(statement, false)
-	depth := 0
-	caseDepth := 0
-	beginSeen := false
-	for i, word := range words {
+func mysqlProgramDefinitionComplete(statement string, noBackslashEscapesOption ...bool) bool {
+	noBackslashEscapes := len(noBackslashEscapesOption) > 0 && noBackslashEscapesOption[0]
+	tokens := sqlLexTokens(statement, noBackslashEscapes)
+	var stack []string
+	for i, token := range tokens {
+		if token.kind != 'w' {
+			continue
+		}
+		word := token.text
+		if i > 0 && tokens[i-1].kind == 'p' && tokens[i-1].text == "." {
+			continue
+		}
 		switch word {
 		case "begin":
-			beginSeen = true
-			depth++
+			stack = append(stack, "begin")
 		case "case":
-			caseDepth++
+			if previousSQLWord(tokens, i) != "end" {
+				stack = append(stack, "case")
+			}
+		case "if":
+			if previousSQLWord(tokens, i) != "end" && mysqlIfStartsBlock(tokens, i) {
+				stack = append(stack, "if")
+			}
+		case "loop", "while", "repeat":
+			if previousSQLWord(tokens, i) != "end" {
+				stack = append(stack, word)
+			}
 		case "end":
-			if !beginSeen {
-				continue
-			}
-			if i+1 < len(words) {
-				switch words[i+1] {
-				case "case":
-					if caseDepth > 0 {
-						caseDepth--
-					}
-					continue
-				case "if", "loop", "while", "repeat":
-					continue
+			companion := nextSQLWord(tokens, i)
+			switch companion {
+			case "case", "if", "loop", "while", "repeat":
+				if len(stack) > 0 && stack[len(stack)-1] == companion {
+					stack = stack[:len(stack)-1]
 				}
-			}
-			if caseDepth > 0 {
-				caseDepth--
-				continue
-			}
-			if depth > 0 {
-				depth--
+			default:
+				if len(stack) > 0 && (stack[len(stack)-1] == "case" || stack[len(stack)-1] == "begin") {
+					stack = stack[:len(stack)-1]
+				}
 			}
 		}
 	}
-	return !beginSeen || depth == 0
+	return len(stack) == 0
+}
+
+func previousSQLWord(tokens []sqlLexToken, index int) string {
+	for i := index - 1; i >= 0; i-- {
+		if tokens[i].kind == 'w' {
+			return tokens[i].text
+		}
+		if tokens[i].kind != 'p' || tokens[i].text == ";" {
+			return ""
+		}
+	}
+	return ""
+}
+
+func nextSQLWord(tokens []sqlLexToken, index int) string {
+	for i := index + 1; i < len(tokens); i++ {
+		if tokens[i].kind == 'w' {
+			return tokens[i].text
+		}
+		if tokens[i].kind != 'p' || tokens[i].text == ";" {
+			return ""
+		}
+	}
+	return ""
+}
+
+func mysqlIfStartsBlock(tokens []sqlLexToken, index int) bool {
+	depth := 0
+	for i := index + 1; i < len(tokens); i++ {
+		token := tokens[i]
+		if token.kind == 'p' {
+			switch token.text {
+			case "(":
+				depth++
+			case ")":
+				if depth > 0 {
+					depth--
+				}
+			case ";":
+				if depth == 0 {
+					return false
+				}
+			}
+			continue
+		}
+		if depth == 0 && token.kind == 'w' {
+			if token.text == "then" {
+				return true
+			}
+			if token.text == "end" {
+				return false
+			}
+		}
+	}
+	return false
 }
 
 func mysqlStatementReturnsRows(statement string) bool {
@@ -875,13 +984,81 @@ func mysqlStatementReturnsRows(statement string) bool {
 }
 
 func withStatementReturnsRows(statement string) bool {
-	for _, word := range sqlDepthZeroWords(statement) {
-		switch word {
-		case "select", "table", "values":
-			return true
-		case "insert", "replace", "update", "delete":
-			return sqlHasDepthZeroClause(statement, "returning")
+	tokens := sqlLexTokens(statement, false)
+	if len(tokens) == 0 || tokens[0].kind != 'w' || tokens[0].text != "with" {
+		return false
+	}
+	i := 1
+	if i < len(tokens) && tokens[i].kind == 'w' && tokens[i].text == "recursive" {
+		i++
+	}
+	for i < len(tokens) {
+		depth := 0
+		foundAs := false
+		for i < len(tokens) {
+			token := tokens[i]
+			if token.kind == 'p' {
+				switch token.text {
+				case "(":
+					depth++
+				case ")":
+					if depth > 0 {
+						depth--
+					}
+				}
+			}
+			if depth == 0 && token.kind == 'w' && token.text == "as" {
+				foundAs = true
+				i++
+				break
+			}
+			i++
 		}
+		if !foundAs {
+			return false
+		}
+		for i < len(tokens) && !(tokens[i].kind == 'p' && tokens[i].text == "(") {
+			i++
+		}
+		if i >= len(tokens) {
+			return false
+		}
+		depth = 1
+		i++
+		for i < len(tokens) && depth > 0 {
+			if tokens[i].kind == 'p' {
+				switch tokens[i].text {
+				case "(":
+					depth++
+				case ")":
+					depth--
+				}
+			}
+			i++
+		}
+		if depth != 0 {
+			return false
+		}
+		if i < len(tokens) && tokens[i].kind == 'p' && tokens[i].text == "," {
+			i++
+			continue
+		}
+		break
+	}
+	if i >= len(tokens) {
+		return false
+	}
+	if tokens[i].kind == 'p' && tokens[i].text == "(" {
+		return true
+	}
+	if tokens[i].kind != 'w' {
+		return false
+	}
+	switch tokens[i].text {
+	case "select", "table", "values":
+		return true
+	case "insert", "replace", "update", "delete":
+		return sqlHasDepthZeroClause(statement[tokens[i].start:], "returning")
 	}
 	return false
 }
@@ -913,84 +1090,124 @@ func sqlDepthZeroWords(statement string) []string {
 	return sqlWords(statement, true)
 }
 
-func sqlWords(statement string, depthZeroOnly bool) []string {
-	var out []string
-	state := byte(0) // 0 normal, '\'', '"', '`', line comment 'l', block comment 'b'
-	depth := 0
-	for i := 0; i < len(statement); i++ {
+type sqlLexToken struct {
+	text  string
+	kind  byte // w word, q quoted identifier, s string, p punctuation
+	start int
+}
+
+func sqlLexTokens(statement string, noBackslashEscapes bool) []sqlLexToken {
+	var out []sqlLexToken
+	for i := 0; i < len(statement); {
 		c := statement[i]
+		if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
+			i++
+			continue
+		}
 		var next byte
 		if i+1 < len(statement) {
 			next = statement[i+1]
 		}
-		switch state {
-		case '\'':
-			if c == '\\' && i+1 < len(statement) {
-				i++
-			} else if c == '\'' {
-				state = 0
-			}
-			continue
-		case '"':
-			if c == '\\' && i+1 < len(statement) {
-				i++
-			} else if c == '"' {
-				state = 0
-			}
-			continue
-		case '`':
-			if c == '`' {
-				state = 0
-			}
-			continue
-		case 'l':
-			if c == '\n' {
-				state = 0
-			}
-			continue
-		case 'b':
-			if c == '*' && next == '/' {
-				i++
-				state = 0
-			}
-			continue
-		}
-
-		if c == '\'' || c == '"' || c == '`' {
-			state = c
-			continue
-		}
 		if c == '-' && next == '-' && i+2 < len(statement) && (statement[i+2] == ' ' || statement[i+2] == '\t' || statement[i+2] == '\n' || statement[i+2] == '\r') {
-			state = 'l'
+			if end := strings.IndexByte(statement[i+2:], '\n'); end >= 0 {
+				i += end + 3
+			} else {
+				i = len(statement)
+			}
 			continue
 		}
 		if c == '#' {
-			state = 'l'
-			continue
-		}
-		if c == '/' && next == '*' {
-			state = 'b'
-			continue
-		}
-		if c == '(' {
-			depth++
-			continue
-		}
-		if c == ')' {
-			if depth > 0 {
-				depth--
+			if end := strings.IndexByte(statement[i+1:], '\n'); end >= 0 {
+				i += end + 2
+			} else {
+				i = len(statement)
 			}
 			continue
 		}
-		if (depthZeroOnly && depth != 0) || !isIdentStart(c) {
+		if c == '/' && next == '*' {
+			if end := strings.Index(statement[i+2:], "*/"); end >= 0 {
+				i += end + 4
+			} else {
+				i = len(statement)
+			}
 			continue
 		}
-		end := i + 1
-		for end < len(statement) && isIdentChar(statement[end]) {
-			end++
+		if c == '\'' || c == '"' || c == '`' {
+			quote := c
+			j := i + 1
+			var content strings.Builder
+			closed := false
+			for j < len(statement) {
+				ch := statement[j]
+				if quote != '`' && ch == '\\' && !noBackslashEscapes && j+1 < len(statement) {
+					content.WriteByte(ch)
+					content.WriteByte(statement[j+1])
+					j += 2
+					continue
+				}
+				if ch == quote {
+					if j+1 < len(statement) && statement[j+1] == quote {
+						content.WriteByte(quote)
+						j += 2
+						continue
+					}
+					closed = true
+					break
+				}
+				content.WriteByte(ch)
+				j++
+			}
+			kind := byte('s')
+			if quote == '`' {
+				kind = 'q'
+			}
+			out = append(out, sqlLexToken{text: content.String(), kind: kind, start: i})
+			if closed {
+				i = j + 1
+			} else {
+				i = len(statement)
+			}
+			continue
 		}
-		out = append(out, strings.ToLower(statement[i:end]))
-		i = end - 1
+		if isIdentStart(c) || (c >= '0' && c <= '9') {
+			end := i + 1
+			for end < len(statement) && isIdentChar(statement[end]) {
+				end++
+			}
+			out = append(out, sqlLexToken{text: strings.ToLower(statement[i:end]), kind: 'w', start: i})
+			i = end
+			continue
+		}
+		out = append(out, sqlLexToken{text: string(c), kind: 'p', start: i})
+		i++
+	}
+	return out
+}
+
+func sqlWords(statement string, depthZeroOnly bool) []string {
+	var out []string
+	depth := 0
+	for _, token := range sqlLexTokens(statement, false) {
+		if token.kind == 'p' {
+			switch token.text {
+			case "(":
+				depth++
+			case ")":
+				if depth > 0 {
+					depth--
+				}
+			}
+			continue
+		}
+		if depthZeroOnly && depth != 0 {
+			continue
+		}
+		switch token.kind {
+		case 'w':
+			out = append(out, token.text)
+		case 'q':
+			out = append(out, "\x00"+token.text)
+		}
 	}
 	return out
 }
@@ -1046,13 +1263,45 @@ func sqlLeadingWords(sqlText string, limit int) []string {
 	return words
 }
 
+func mysqlSessionNoBackslashEscapes(ctx context.Context, conn *sql.Conn) (bool, error) {
+	rows, err := conn.QueryContext(ctx, "SELECT @@SESSION.sql_mode")
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = rows.Close() }()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return false, err
+		}
+		return false, fmt.Errorf("sql_mode query returned no rows")
+	}
+	var mode string
+	if err := rows.Scan(&mode); err != nil {
+		return false, err
+	}
+	return strings.Contains(strings.ToUpper(mode), "NO_BACKSLASH_ESCAPES"), nil
+}
+
 // executeQuery executes one or more MySQL statements and preserves the
 // result-kind distinction of the reference mysql2 client: row-returning
 // statements produce arrays of row objects, while writes produce result
 // headers carrying insertId and affectedRows. Multi-statement batches produce
 // one result entry per statement.
 func executeQuery(ctx context.Context, db *sql.DB, query string, args []any) (any, error) {
-	statements := splitMySQLStatements(query)
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = conn.Close() }()
+
+	noBackslashEscapes := false
+	if strings.Contains(query, "\\") || strings.Contains(strings.ToLower(query), "sql_mode") {
+		noBackslashEscapes, err = mysqlSessionNoBackslashEscapes(ctx, conn)
+		if err != nil {
+			return nil, fmt.Errorf("mysql: determine session sql_mode before parsing query: %w", err)
+		}
+	}
+	statements := splitMySQLStatements(query, noBackslashEscapes)
 	if len(statements) == 0 {
 		return nil, fmt.Errorf("mysql: empty query")
 	}
@@ -1068,17 +1317,11 @@ func executeQuery(ctx context.Context, db *sql.DB, query string, args []any) (an
 	// msg.payload even after every placeholder was already filled in topic.
 	args = args[:needed]
 
-	conn, err := db.Conn(ctx)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = conn.Close() }()
-
 	results := make([]any, 0, len(statements))
 	offset := 0
 	for _, statement := range statements {
 		end := offset + statement.placeholders
-		statementText, statementArgs, expandErr := expandMySQLListValues(statement.text, args[offset:end])
+		statementText, statementArgs, expandErr := expandMySQLListValues(statement.text, args[offset:end], statement.noBackslashEscapes)
 		if expandErr != nil {
 			return nil, expandErr
 		}
@@ -1103,7 +1346,8 @@ func executeQuery(ctx context.Context, db *sql.DB, query string, args []any) (an
 // array value expands into one placeholder per element rather than being
 // rejected as an unsupported driver type. Scanning is lexical so question
 // marks in strings, quoted identifiers, and comments are left untouched.
-func expandMySQLListValues(query string, args []any) (string, []any, error) {
+func expandMySQLListValues(query string, args []any, noBackslashEscapesOption ...bool) (string, []any, error) {
+	noBackslashEscapes := len(noBackslashEscapesOption) > 0 && noBackslashEscapesOption[0]
 	var b strings.Builder
 	expanded := make([]any, 0, len(args))
 	argIndex := 0
@@ -1117,26 +1361,41 @@ func expandMySQLListValues(query string, args []any) (string, []any, error) {
 		switch state {
 		case '\'':
 			b.WriteByte(c)
-			if c == '\\' && i+1 < len(query) {
+			if c == '\\' && !noBackslashEscapes && i+1 < len(query) {
 				i++
 				b.WriteByte(query[i])
 			} else if c == '\'' {
-				state = 0
+				if next == '\'' {
+					i++
+					b.WriteByte(query[i])
+				} else {
+					state = 0
+				}
 			}
 			continue
 		case '"':
 			b.WriteByte(c)
-			if c == '\\' && i+1 < len(query) {
+			if c == '\\' && !noBackslashEscapes && i+1 < len(query) {
 				i++
 				b.WriteByte(query[i])
 			} else if c == '"' {
-				state = 0
+				if next == '"' {
+					i++
+					b.WriteByte(query[i])
+				} else {
+					state = 0
+				}
 			}
 			continue
 		case '`':
 			b.WriteByte(c)
 			if c == '`' {
-				state = 0
+				if next == '`' {
+					i++
+					b.WriteByte(query[i])
+				} else {
+					state = 0
+				}
 			}
 			continue
 		case 'l':
@@ -1228,6 +1487,14 @@ func mysqlListPlaceholderFragment(value reflect.Value) (string, []any) {
 }
 
 func escapeMySQLIdentifier(v any) string {
+	value := reflect.ValueOf(v)
+	if value.IsValid() && (value.Kind() == reflect.Slice || value.Kind() == reflect.Array) && value.Type().Elem().Kind() != reflect.Uint8 {
+		parts := make([]string, value.Len())
+		for i := 0; i < value.Len(); i++ {
+			parts[i] = escapeMySQLIdentifier(value.Index(i).Interface())
+		}
+		return strings.Join(parts, ", ")
+	}
 	text := fmt.Sprint(v)
 	parts := strings.Split(text, ".")
 	for i, part := range parts {
