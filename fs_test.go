@@ -7,6 +7,7 @@ package nodebase
 import (
 	"bytes"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	nodestore "github.com/dracory/nodestore"
@@ -129,9 +130,9 @@ func TestResolveFilePath(t *testing.T) {
 	if _, err := ResolveFilePath("", ""); err == nil {
 		t.Fatal("empty name should error")
 	}
-	// no root → passthrough
-	if got, err := ResolveFilePath("", "/tmp/x"); err != nil || got == "" {
-		t.Fatalf("unrestricted resolve failed: %v", err)
+	// no root is the disabled state, not unrestricted access
+	if _, err := ResolveFilePath("", "/tmp/x"); err == nil || !strings.Contains(err.Error(), "filesystem access disabled") {
+		t.Fatalf("empty root must fail closed: %v", err)
 	}
 	// containment
 	root := t.TempDir()
@@ -141,6 +142,41 @@ func TestResolveFilePath(t *testing.T) {
 	}
 	if _, err := ResolveFilePath(root, filepath.Join(root, "..", "escape.txt")); err == nil {
 		t.Fatal(".. escape should be rejected")
+	}
+}
+
+func TestResolveFilePathWithMode(t *testing.T) {
+	root := t.TempDir()
+	inside := filepath.Join(root, "ok.txt")
+	if got, err := ResolveFilePathWithMode(FileAccessConfined, root, inside); err != nil || got == "" {
+		t.Fatalf("confined inside path should resolve: %v", err)
+	}
+	if _, err := ResolveFilePathWithMode(FileAccessConfined, root, filepath.Join(root, "..", "escape.txt")); err == nil {
+		t.Fatal("confined escape should be rejected")
+	}
+	if _, err := ResolveFilePathWithMode(FileAccessConfined, "", inside); err == nil {
+		t.Fatal("confined mode without a root should fail closed")
+	}
+	if _, err := ResolveFilePathWithMode(FileAccessDisabled, root, inside); err == nil || !strings.Contains(err.Error(), "filesystem access disabled") {
+		t.Fatalf("disabled mode should fail closed: %v", err)
+	}
+	if got, err := ResolveFilePathWithMode(FileAccessUnrestricted, "", "/tmp/x"); err != nil || got != "/tmp/x" {
+		t.Fatalf("unrestricted mode should pass through: %q, %v", got, err)
+	}
+}
+
+func TestResolveFileAccessMode(t *testing.T) {
+	if got := ResolveFileAccessMode(nil); got != FileAccessDisabled {
+		t.Fatalf("nil host should fail closed, got %s", got)
+	}
+	if got := ResolveFileAccessMode(&stubHost{}); got != FileAccessDisabled {
+		t.Fatalf("zero-value host mode should be disabled, got %s", got)
+	}
+	if got := ResolveFileAccessMode(&stubHost{fileMode: FileAccessUnrestricted}); got != FileAccessUnrestricted {
+		t.Fatalf("explicit unrestricted mode should win, got %s", got)
+	}
+	if got := ResolveFileAccessMode(&stubHost{fileMode: FileAccessConfined, fileRoot: t.TempDir()}); got != FileAccessConfined {
+		t.Fatalf("explicit confined mode should win, got %s", got)
 	}
 }
 
@@ -178,19 +214,23 @@ func TestEncodeFilePayload(t *testing.T) {
 }
 
 func TestFileFilename(t *testing.T) {
+	host := &stubHost{fileMode: FileAccessUnrestricted}
 	// fixed name
-	got, err := FileFilename("some/file.txt", "fixed", nil, nil, "")
+	got, err := FileFilename("some/file.txt", "fixed", nil, host, "")
 	if err != nil || got == "" {
 		t.Fatalf("fixed filename failed: %v", err)
 	}
 	// msg filename
 	msg := nodestore.NewMessage().SetMetadata(map[string]interface{}{"filename": "frommsg.txt"})
-	got, err = FileFilename("", "msg", msg, nil, "")
+	got, err = FileFilename("", "msg", msg, host, "")
 	if err != nil || got != "frommsg.txt" {
 		t.Fatalf("msg filename wrong: %q", got)
 	}
 	if _, err := FileFilename("", "msg", nil, nil, ""); err == nil {
 		t.Fatal("missing msg filename should error")
+	}
+	if _, err := FileFilename("some/file.txt", "fixed", nil, nil, ""); err == nil || !strings.Contains(err.Error(), "filesystem access disabled") {
+		t.Fatalf("nil host should fail closed: %v", err)
 	}
 }
 
@@ -204,7 +244,7 @@ func TestFileFilenameContext(t *testing.T) {
 	if err := store.SetContext(ContextScopeGlobal, "", "src", "/tmp/global.txt"); err != nil {
 		t.Fatal(err)
 	}
-	h := &stubHost{store: store}
+	h := &stubHost{store: store, fileMode: FileAccessUnrestricted}
 	got, err := FileFilename("src", "flow", nil, h, "wf1")
 	if err != nil || got != "/tmp/flow.txt" {
 		t.Fatalf("flow filename wrong: %q, %v", got, err)

@@ -9,11 +9,14 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/dracory/nodebase"
+	"github.com/dracory/nodebase/internal/testhost"
 	nodestore "github.com/dracory/nodestore"
 )
 
 func newNode(cfg *FsOutConfig) *FsOutNode {
-	return NewFsOutNode(nodestore.NewNode("f1", "fsOut"), cfg, nil)
+	host := testhost.New(nodebase.FileAccessUnrestricted, "")
+	return NewFsOutNode(nodestore.NewNode("f1", "fsOut"), cfg, host)
 }
 
 func TestFsOutWrite(t *testing.T) {

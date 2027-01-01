@@ -2,7 +2,7 @@ package filein
 
 // Pack-local unit tests for the fileIn node — all read formats,
 // lines/stream Expand fan-out, sendError and validation, using a temp
-// dir and a nil host.
+// dir and an explicitly unrestricted test host.
 
 import (
 	"context"
@@ -10,11 +10,14 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/dracory/nodebase"
+	"github.com/dracory/nodebase/internal/testhost"
 	nodestore "github.com/dracory/nodestore"
 )
 
 func newNode(cfg *FileInConfig) *FileInNode {
-	return NewFileInNode(nodestore.NewNode("f1", "fileIn"), cfg, nil)
+	host := testhost.New(nodebase.FileAccessUnrestricted, "")
+	return NewFileInNode(nodestore.NewNode("f1", "fileIn"), cfg, host)
 }
 
 func writeTemp(t *testing.T, content string) string {

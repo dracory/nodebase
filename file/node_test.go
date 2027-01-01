@@ -2,19 +2,45 @@ package file
 
 // Pack-local unit tests for the file (write) node — write modes,
 // encodings, directory creation and validation, using a temp dir and
-// a nil host (unrestricted FileRoot).
+// an explicitly unrestricted test host.
 
 import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"github.com/dracory/nodebase"
+	"github.com/dracory/nodebase/internal/testhost"
 	nodestore "github.com/dracory/nodestore"
 )
 
 func newNode(cfg *FileConfig) *FileNode {
-	return NewFileNode(nodestore.NewNode("f1", "file"), cfg, nil)
+	host := testhost.New(nodebase.FileAccessUnrestricted, "")
+	return NewFileNode(nodestore.NewNode("f1", "file"), cfg, host)
+}
+
+func TestFileDisabledByDefault(t *testing.T) {
+	host := testhost.New(nodebase.FileAccessDisabled, "")
+	n := NewFileNode(nodestore.NewNode("f1", "file"), &FileConfig{Filename: filepath.Join(t.TempDir(), "out.txt")}, host)
+	_, err := n.Execute(context.Background(), nodestore.NewMessage().SetPayload("x"))
+	if err == nil || !strings.Contains(err.Error(), "filesystem access disabled") {
+		t.Fatalf("disabled filesystem error missing: %v", err)
+	}
+}
+
+func TestFileConfinedToRoot(t *testing.T) {
+	root := t.TempDir()
+	host := testhost.New(nodebase.FileAccessConfined, root)
+	n := NewFileNode(nodestore.NewNode("f1", "file"), &FileConfig{Filename: filepath.Join(root, "out.txt")}, host)
+	if _, err := n.Execute(context.Background(), nodestore.NewMessage().SetPayload("x")); err != nil {
+		t.Fatalf("inside root should write: %v", err)
+	}
+	escape := NewFileNode(nodestore.NewNode("f2", "file"), &FileConfig{Filename: filepath.Join(root, "..", "escape.txt")}, host)
+	if _, err := escape.Execute(context.Background(), nodestore.NewMessage().SetPayload("x")); err == nil {
+		t.Fatal("root escape should fail")
+	}
 }
 
 func TestFileWriteOverwrite(t *testing.T) {

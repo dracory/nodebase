@@ -61,6 +61,7 @@ func (h *fakeHost) NodeEnv(wf, nodeID, name string) (interface{}, bool) { return
 func (h *fakeHost) ResolvedContextStore() nodebase.ContextStore         { return nil }
 func (h *fakeHost) LoadTLSConfig(wf, ref string) (*tls.Config, error)   { return nil, nil }
 func (h *fakeHost) FileRootPath() string                                { return "" }
+func (h *fakeHost) FileAccessMode() nodebase.FileAccessMode             { return nodebase.FileAccessUnrestricted }
 func (h *fakeHost) ExecAllowed() bool                                   { return false }
 func (h *fakeHost) SharedHTTPRouter() nodebase.HTTPRouter               { return nil }
 func (h *fakeHost) HTTPAuthFunc() func(r *http.Request) (string, bool)  { return nil }

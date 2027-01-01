@@ -175,10 +175,10 @@ func (n *FsOutNode) Execute(ctx context.Context, input nodestore.MessageInterfac
 		return nil, fmt.Errorf("fsOut: %w", err)
 	}
 	defer func() { _ = fsys.Close() }()
-	// Local locators honour the FileRoot sandbox like file/fileIn;
-	// remote locators are inherently outside it.
-	if _, local := fsys.(nodebase.LocalFs); local && n.host != nil && n.host.FileRootPath() != "" {
-		resolved, err := nodebase.ResolveFilePath(n.host.FileRootPath(), dir)
+	// Local locators honour the host filesystem access policy like
+	// file/fileIn; remote locators are inherently outside it.
+	if _, local := fsys.(nodebase.LocalFs); local {
+		resolved, err := nodebase.ResolveFilePathForHost(n.host, dir)
 		if err != nil {
 			return nil, fmt.Errorf("fsOut: %w", err)
 		}

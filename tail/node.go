@@ -135,11 +135,7 @@ type tailState struct {
 // Execute resolves the file, opens it and starts the polling goroutine
 // from the end (or the start with FromStart).
 func (n *TailNode) Execute(ctx context.Context, input nodestore.MessageInterface) (nodestore.MessageInterface, error) {
-	var root string
-	if n.host != nil {
-		root = n.host.FileRootPath()
-	}
-	path, err := nodebase.ResolveFilePath(root, n.config.Filename)
+	path, err := nodebase.ResolveFilePathForHost(n.host, n.config.Filename)
 	if err != nil {
 		return nil, fmt.Errorf("tail: %w", err)
 	}
