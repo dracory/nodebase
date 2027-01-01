@@ -256,14 +256,17 @@ func (n *Node) fetch(ctx context.Context) {
 	ignoreFirst := n.config.IgnoreFirst && !n.doneFirst
 	for _, item := range feed.Items {
 		ms := publishedMillis(stringValue(item.Published))
-		id := stringValue(item.ID)
+		// The wire id remains null when the source item has no GUID, but the
+		// internal dedupe key falls back to the article URL. Prefixes keep a
+		// literal GUID and a URL-shaped GUID in separate namespaces.
+		key := "id:" + stringValue(item.ID)
 		if item.ID == nil {
-			id = "null"
+			key = "url:" + stringValue(item.URL)
 		}
-		if prev, ok := n.seen[id]; ok && (prev == 0 || prev == ms) {
+		if prev, ok := n.seen[key]; ok && (prev == 0 || prev == ms) {
 			continue
 		}
-		n.seen[id] = ms
+		n.seen[key] = ms
 		if ignoreFirst {
 			continue
 		}

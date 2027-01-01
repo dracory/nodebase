@@ -3,11 +3,14 @@ package feedparse
 import (
 	"bytes"
 	"encoding/xml"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/mmcdole/gofeed"
+	"github.com/mmcdole/gofeed/atom"
+	ext "github.com/mmcdole/gofeed/extensions"
 )
 
 // feedDocument mirrors the JSON shape produced by the contrib's
@@ -88,7 +91,12 @@ type feedItem struct {
 // gofeed supplies the battle-tested RSS/Atom parsing; this function maps its
 // universal feed into the Node-RED contrib wire shape.
 func parseFeed(data []byte) (feedDocument, error) {
-	parsed, err := gofeed.NewParser().Parse(bytes.NewReader(data))
+	parser := gofeed.NewParser()
+	// The universal atom translator falls back published=updated, while the
+	// reference parser keeps published null. Retain the source entries so the
+	// mapper can distinguish a real publication date from that fallback.
+	parser.KeepOriginalFeed = true
+	parsed, err := parser.Parse(bytes.NewReader(data))
 	if err != nil || parsed == nil || parsed.FeedType == "json" {
 		return feedDocument{}, errNotAFeed
 	}
@@ -138,11 +146,18 @@ func mapFeed(feed *gofeed.Feed, metaType string) feedDocument {
 	if feed.Generator != "" {
 		doc.Generator = &feedGenerator{Label: nullableString(feed.Generator)}
 	}
-	for _, item := range feed.Items {
+	var atomEntries []*atom.Entry
+	if original, ok := feed.OriginalFeed().(*atom.Feed); ok && original != nil {
+		atomEntries = original.Entries
+	}
+	for itemIndex, item := range feed.Items {
 		if item == nil {
 			continue
 		}
-		mapped := mapItem(item)
+		mapped := mapItem(item, feed.Link)
+		if feed.FeedType == "atom" && itemIndex < len(atomEntries) {
+			mapped.Published = isoDate(atomEntries[itemIndex].PublishedParsed)
+		}
 		// The contrib parser inherits feed authors/categories onto items that
 		// do not declare their own.
 		if len(mapped.Authors) == 0 {
@@ -156,7 +171,7 @@ func mapFeed(feed *gofeed.Feed, metaType string) feedDocument {
 	return doc
 }
 
-func mapItem(item *gofeed.Item) feedItem {
+func mapItem(item *gofeed.Item, feedURL string) feedItem {
 	updated := item.UpdatedParsed
 	if updated == nil {
 		updated = item.PublishedParsed
@@ -165,12 +180,12 @@ func mapItem(item *gofeed.Item) feedItem {
 		ID:          nullableString(item.GUID),
 		Title:       nullableString(item.Title),
 		Description: nullableString(item.Description),
-		URL:         nullableString(item.Link),
+		URL:         resolveAgainstFeedURL(item.Link, feedURL),
 		Published:   isoDate(item.PublishedParsed),
 		Updated:     isoDate(updated),
 		Content:     nullableString(item.Content),
 		Image:       mapImage(item.Image),
-		Media:       mapMedia(item.Enclosures),
+		Media:       mapMedia(item),
 		Authors:     mapAuthors(item.Authors),
 		Categories:  mapCategories(item.Categories),
 	}
@@ -268,9 +283,9 @@ func cloneCategories(in []feedCategory) []feedCategory {
 	return out
 }
 
-func mapMedia(enclosures []*gofeed.Enclosure) []feedMedia {
-	out := make([]feedMedia, 0, len(enclosures))
-	for _, enclosure := range enclosures {
+func mapMedia(item *gofeed.Item) []feedMedia {
+	out := make([]feedMedia, 0, len(item.Enclosures))
+	for _, enclosure := range item.Enclosures {
 		if enclosure == nil || enclosure.URL == "" {
 			continue
 		}
@@ -289,7 +304,129 @@ func mapMedia(enclosures []*gofeed.Enclosure) []feedMedia {
 		}
 		out = append(out, media)
 	}
+
+	// gofeed keeps Media RSS in generic extensions. The reference parser
+	// combines direct media:content entries with entries inside media:group,
+	// after ordinary enclosures and deduplicated by URL.
+	out = append(out, mapMediaRSSExtensions(item.Extensions)...)
+	return dedupeMedia(out)
+}
+
+func mapMediaRSSExtensions(extensions ext.Extensions) []feedMedia {
+	media, ok := extensions["media"]
+	if !ok {
+		return nil
+	}
+	var out []feedMedia
+	for _, content := range media["content"] {
+		out = appendMediaContent(out, content, nil)
+	}
+	for _, group := range media["group"] {
+		for _, content := range group.Children["content"] {
+			out = appendMediaContent(out, content, group.Children)
+		}
+	}
 	return out
+}
+
+func appendMediaContent(out []feedMedia, content ext.Extension, parentChildren map[string][]ext.Extension) []feedMedia {
+	mediaURL := strings.TrimSpace(content.Attrs["url"])
+	if mediaURL == "" {
+		return out
+	}
+	media := feedMedia{URL: mediaURL}
+	if rawLength := firstNonEmpty(content.Attrs["length"], content.Attrs["filesize"], content.Attrs["fileSize"]); rawLength != "" {
+		if length, err := strconv.ParseInt(rawLength, 10, 64); err == nil {
+			media.Length = &length
+		}
+	}
+	mimeType := strings.ToLower(strings.TrimSpace(content.Attrs["type"]))
+	media.MimeType = nullableString(mimeType)
+	medium := strings.ToLower(strings.TrimSpace(content.Attrs["medium"]))
+	if medium != "" {
+		media.Type = nullableString(medium)
+	} else if mimeType != "" {
+		typePart, _, _ := strings.Cut(mimeType, "/")
+		media.Type = nullableString(typePart)
+	}
+	thumbnail := firstExtensionAttr(content.Children["thumbnail"], "url")
+	if thumbnail == "" && parentChildren != nil {
+		thumbnail = firstExtensionAttr(parentChildren["thumbnail"], "url")
+	}
+	if thumbnail != "" {
+		media.Image = nullableString(thumbnail)
+	} else if stringValue(media.Type) == "image" {
+		media.Image = nullableString(mediaURL)
+	}
+	title := firstExtensionValue(content.Children["title"])
+	if title == "" && parentChildren != nil {
+		title = firstExtensionValue(parentChildren["title"])
+	}
+	if title == "" {
+		title = firstExtensionValue(content.Children["description"])
+	}
+	if title == "" && parentChildren != nil {
+		title = firstExtensionValue(parentChildren["description"])
+	}
+	media.Title = nullableString(title)
+	return append(out, media)
+}
+
+func firstExtensionAttr(extensions []ext.Extension, attr string) string {
+	for _, extension := range extensions {
+		if value := strings.TrimSpace(extension.Attrs[attr]); value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+func firstExtensionValue(extensions []ext.Extension) string {
+	for _, extension := range extensions {
+		if value := strings.TrimSpace(extension.Value); value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if strings.TrimSpace(value) != "" {
+			return strings.TrimSpace(value)
+		}
+	}
+	return ""
+}
+
+func dedupeMedia(in []feedMedia) []feedMedia {
+	seen := map[string]bool{}
+	out := make([]feedMedia, 0, len(in))
+	for _, media := range in {
+		if seen[media.URL] {
+			continue
+		}
+		seen[media.URL] = true
+		out = append(out, media)
+	}
+	return out
+}
+
+func resolveAgainstFeedURL(raw, feedURL string) *string {
+	value := nullableString(raw)
+	if value == nil || feedURL == "" {
+		return value
+	}
+	parsed, err := url.Parse(*value)
+	if err != nil || parsed.IsAbs() {
+		return value
+	}
+	base, err := url.Parse(feedURL)
+	if err != nil || !base.IsAbs() {
+		return value
+	}
+	resolved := base.ResolveReference(parsed).String()
+	return &resolved
 }
 
 // publishedMillis mirrors new Date(published).getTime(): parses the

@@ -172,6 +172,106 @@ func TestParseFeedAtomWholeDocument(t *testing.T) {
 	}
 }
 
+func TestParseFeedAtomUpdateOnlyKeepsPublishedNull(t *testing.T) {
+	const updateOnly = `<feed xmlns="http://www.w3.org/2005/Atom">
+		<title>F</title><link rel="alternate" href="https://example.com/"/>
+		<entry><title>E</title><id>e1</id><link rel="alternate" href="/entry"/><updated>2026-01-02T15:04:05Z</updated></entry>
+	</feed>`
+	feed, err := parseFeed([]byte(updateOnly))
+	if err != nil {
+		t.Fatalf("parseFeed: %v", err)
+	}
+	if len(feed.Items) != 1 {
+		t.Fatalf("items = %d, want 1", len(feed.Items))
+	}
+	item := feed.Items[0]
+	if item.Published != nil {
+		t.Fatalf("published = %q, want null for update-only Atom entry", stringValue(item.Published))
+	}
+	if stringValue(item.Updated) != "2026-01-02T15:04:05.000Z" {
+		t.Fatalf("updated = %q", stringValue(item.Updated))
+	}
+	if stringValue(item.URL) != "https://example.com/entry" {
+		t.Fatalf("relative url did not resolve against feed homepage: %q", stringValue(item.URL))
+	}
+}
+
+func TestParseFeedRSSResolvesRelativeItemURL(t *testing.T) {
+	const relative = `<rss version="2.0"><channel>
+		<title>F</title><link>https://example.com/</link>
+		<item><title>E</title><link>/news/1</link></item>
+	</channel></rss>`
+	feed, err := parseFeed([]byte(relative))
+	if err != nil {
+		t.Fatalf("parseFeed: %v", err)
+	}
+	if got := stringValue(feed.Items[0].URL); got != "https://example.com/news/1" {
+		t.Fatalf("item url = %q, want homepage-resolved absolute URL", got)
+	}
+}
+
+func TestParseFeedMediaRSSContent(t *testing.T) {
+	const mediaRSS = `<rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/"><channel>
+		<title>F</title><link>https://example.com/</link>
+		<item><title>E</title><link>https://example.com/e</link>
+			<media:content url="https://example.com/video.mp4" type="video/mp4" fileSize="123">
+				<media:title>Video title</media:title><media:thumbnail url="https://example.com/thumb.jpg"/>
+			</media:content>
+		</item>
+		<item><title>G</title><link>https://example.com/g</link>
+			<media:group>
+				<media:content url="https://example.com/audio.mp3" type="audio/mpeg" length="55"/>
+				<media:title>Group title</media:title>
+			</media:group>
+		</item>
+	</channel></rss>`
+	feed, err := parseFeed([]byte(mediaRSS))
+	if err != nil {
+		t.Fatalf("parseFeed: %v", err)
+	}
+	if len(feed.Items) != 2 || len(feed.Items[0].Media) != 1 || len(feed.Items[1].Media) != 1 {
+		t.Fatalf("media shape = %+v", feed.Items)
+	}
+	video := feed.Items[0].Media[0]
+	if video.URL != "https://example.com/video.mp4" || stringValue(video.Type) != "video" || stringValue(video.MimeType) != "video/mp4" {
+		t.Fatalf("video media = %+v", video)
+	}
+	if video.Length == nil || *video.Length != 123 || stringValue(video.Title) != "Video title" || stringValue(video.Image) != "https://example.com/thumb.jpg" {
+		t.Fatalf("video media metadata = %+v", video)
+	}
+	audio := feed.Items[1].Media[0]
+	if audio.URL != "https://example.com/audio.mp3" || stringValue(audio.Type) != "audio" || stringValue(audio.Title) != "Group title" {
+		t.Fatalf("group audio media = %+v", audio)
+	}
+	if audio.Length == nil || *audio.Length != 55 {
+		t.Fatalf("group audio length = %+v", audio.Length)
+	}
+}
+
+func TestFetchItemsWithoutGUIDUseLinkDedupeKeys(t *testing.T) {
+	const noGUIDs = `<rss version="2.0"><channel>
+		<title>F</title><link>https://example.com/</link>
+		<item><title>First</title><link>https://example.com/first</link><description>one</description></item>
+		<item><title>Second</title><link>https://example.com/second</link><description>two</description></item>
+	</channel></rss>`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/rss+xml")
+		_, _ = w.Write([]byte(noGUIDs))
+	}))
+	defer server.Close()
+
+	host := &captureHost{}
+	node := NewNode(nodestore.NewNode("feed-no-guids", "feedparse"), &Config{URL: server.URL}, host)
+	node.fetch(context.Background())
+	if len(host.messages) != 2 {
+		t.Fatalf("messages = %d, want both no-GUID items with distinct links", len(host.messages))
+	}
+	node.fetch(context.Background())
+	if len(host.messages) != 2 {
+		t.Fatalf("messages after second fetch = %d, want dedupe without new emissions", len(host.messages))
+	}
+}
+
 func TestParseFeedRejectsNonFeed(t *testing.T) {
 	if _, err := parseFeed([]byte(`{"not":"a feed"}`)); err == nil {
 		t.Fatal("expected error for non-feed document")

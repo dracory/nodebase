@@ -27,7 +27,7 @@ configuration contract.
 | `db` | `string` |  | Database |
 | `tz` | `string` |  | Timezone |
 | `charset` | `string` |  | Charset |
-| `tlsMode` | `string` | `true` | TLS mode: `true` verifies the server certificate; `false` disables encryption; `skip-verify` encrypts without certificate verification; `preferred` uses TLS only when advertised |
+| `tlsMode` | `string` | `true` | TLS mode: `true` verifies the server certificate; `false` disables encryption; `skip-verify` encrypts without certificate verification; `preferred` uses TLS only when advertised and does not verify the server certificate |
 | `user` | `string` |  | User (credential) |
 | `password` | `string` |  | Password (credential) |
 | `mydb` | `string` |  | MySQL Config (legacy) — id of a MySQLdatabase config node; used only when inline fields are empty |

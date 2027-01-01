@@ -67,7 +67,7 @@ func init() {
 					"tlsMode": map[string]interface{}{
 						"type": "string", "title": "TLS Mode", "default": "true",
 						"enum":        []string{"true", "false", "skip-verify", "preferred"},
-						"description": "true verifies the server certificate (default); false disables encryption; skip-verify encrypts without certificate verification; preferred uses TLS only when advertised",
+						"description": "true verifies the server certificate (default); false disables encryption; skip-verify encrypts without certificate verification; preferred uses TLS only when advertised and does not verify the server certificate",
 					},
 				},
 			},
@@ -94,7 +94,7 @@ func init() {
 					"tlsMode": map[string]interface{}{
 						"type": "string", "title": "TLS Mode", "default": "true",
 						"enum":        []string{"true", "false", "skip-verify", "preferred"},
-						"description": "true verifies the server certificate (default); false disables encryption; skip-verify encrypts without certificate verification; preferred uses TLS only when advertised",
+						"description": "true verifies the server certificate (default); false disables encryption; skip-verify encrypts without certificate verification; preferred uses TLS only when advertised and does not verify the server certificate",
 					},
 					"user": map[string]interface{}{"type": "string", "title": "User"},
 					"password": map[string]interface{}{
