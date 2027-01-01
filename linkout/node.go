@@ -116,12 +116,6 @@ func (n *LinkOutNode) Execute(ctx context.Context, input nodestore.MessageInterf
 			push.SetMetadata(map[string]interface{}{})
 		}
 		push.GetMetadata()["linkSource"] = n.GetID()
-		// The push is a sub-traversal of the same logical message:
-		// preserveMsgId keeps the caller's correlation id so a
-		// downstream linkOut "return" resolves the linkCall's pending
-		// request instead of the fresh fire-and-forget msgId that
-		// Emit would otherwise stamp (and immediately discard).
-		push.GetMetadata()["preserveMsgId"] = true
 		// Seed the edges FROM the linkIn inside the already admitted
 		// traversal. A fresh Emit would compete for another inflight slot
 		// while this traversal still holds its own, so a one-slot engine
