@@ -445,8 +445,12 @@ func (n *ExecNode) executeSpawn(input nodestore.MessageInterface, st *execState,
 	go func() { defer wg.Done(); stream(stderr, "output_2") }()
 
 	go func() {
-		_ = cmd.Wait()
+		// StdoutPipe/StderrPipe documentation forbids Wait before the
+		// pipe readers finish: Wait can close the pipes and drop trailing
+		// output. The readers reach EOF when the process exits, then Wait
+		// reaps it and captures the final process state.
 		wg.Wait()
+		_ = cmd.Wait()
 		st.remove(pid)
 
 		code, signal := exitCodeAndSignal(cmd.ProcessState)

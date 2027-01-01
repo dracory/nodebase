@@ -66,7 +66,9 @@ func ResolveFileAccessMode(host NodeHost) FileAccessMode {
 	return FileAccessDisabled
 }
 
-const filesystemAccessDisabledError = "filesystem access disabled: configure a file root or explicitly enable unrestricted filesystem access"
+// ErrFilesystemAccessDisabled is returned when a filesystem node runs under
+// the default disabled access policy.
+var ErrFilesystemAccessDisabled = errors.New("filesystem access disabled: configure a file root or explicitly enable unrestricted filesystem access")
 
 // ResolveFilePath applies a confined FileRoot sandbox. Empty root is no
 // longer unrestricted: it is a disabled filesystem policy and returns a
@@ -77,7 +79,7 @@ func ResolveFilePath(root, name string) (string, error) {
 		return "", errors.New("filename is empty")
 	}
 	if root == "" {
-		return "", errors.New(filesystemAccessDisabledError)
+		return "", ErrFilesystemAccessDisabled
 	}
 	rootAbs, err := filepath.Abs(root)
 	if err != nil {
@@ -118,7 +120,7 @@ func ResolveFilePathWithMode(mode FileAccessMode, root, name string) (string, er
 		return name, nil
 	}
 	if mode != FileAccessConfined || root == "" {
-		return "", errors.New(filesystemAccessDisabledError)
+		return "", ErrFilesystemAccessDisabled
 	}
 	return ResolveFilePath(root, name)
 }

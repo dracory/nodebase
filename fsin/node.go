@@ -155,19 +155,33 @@ type FsInNode struct {
 // returned payload is a status message (like watch); file messages
 // flow through host.emit as polls find them.
 func (n *FsInNode) Execute(ctx context.Context, input nodestore.MessageInterface) (nodestore.MessageInterface, error) {
+	mode := nodebase.ResolveFileAccessMode(n.host)
+	if mode == nodebase.FileAccessDisabled {
+		if scheme, _, _, err := nodebase.ParseFsLocator(n.config.Location); err == nil && scheme != "file" {
+			return nil, fmt.Errorf("fsIn: %w", nodebase.ErrFilesystemAccessDisabled)
+		}
+	}
 	fsys, dir, err := nodebase.OpenFs(n.config.Location, n.credentials())
 	if err != nil {
 		return nil, fmt.Errorf("fsIn: %w", err)
 	}
 	// Local locators honour the host filesystem access policy like
-	// file/fileIn; remote locators are inherently outside it.
+	// file/fileIn. Remote locators cannot be confined to a local root, but
+	// the default disabled posture still denies them explicitly.
 	if _, local := fsys.(nodebase.LocalFs); local {
-		resolved, err := nodebase.ResolveFilePathForHost(n.host, dir)
+		root := ""
+		if n.host != nil {
+			root = n.host.FileRootPath()
+		}
+		resolved, err := nodebase.ResolveFilePathWithMode(mode, root, dir)
 		if err != nil {
 			_ = fsys.Close()
 			return nil, fmt.Errorf("fsIn: %w", err)
 		}
 		dir = resolved
+	} else if mode == nodebase.FileAccessDisabled {
+		_ = fsys.Close()
+		return nil, fmt.Errorf("fsIn: %w", nodebase.ErrFilesystemAccessDisabled)
 	}
 	interval := n.config.Interval
 	if interval <= 0 {

@@ -7,6 +7,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/dracory/nodebase"
@@ -94,6 +95,17 @@ func TestFsOutBadLocator(t *testing.T) {
 	n2 := newNode(&FsOutConfig{Location: t.TempDir()})
 	if _, err := n2.Execute(context.Background(), nodestore.NewMessage().SetPayload("x")); err == nil {
 		t.Fatal("empty filename should error")
+	}
+}
+
+func TestFsOutDisabledRejectsLocalAndRemote(t *testing.T) {
+	host := testhost.New(nodebase.FileAccessDisabled, "")
+	for _, location := range []string{t.TempDir(), "sftp://user@example.invalid/incoming"} {
+		n := NewFsOutNode(nodestore.NewNode("f1", "fsOut"), &FsOutConfig{Location: location, Filename: "out.txt"}, host)
+		_, err := n.Execute(context.Background(), nodestore.NewMessage().SetPayload("x"))
+		if err == nil || !strings.Contains(err.Error(), "filesystem access disabled") {
+			t.Fatalf("location %q should fail closed: %v", location, err)
+		}
 	}
 }
 

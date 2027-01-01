@@ -156,6 +156,12 @@ type FsOutNode struct {
 // Execute resolves the target, writes via tmp+rename, and stamps the
 // resolved locator path into Metadata["filename"].
 func (n *FsOutNode) Execute(ctx context.Context, input nodestore.MessageInterface) (nodestore.MessageInterface, error) {
+	mode := nodebase.ResolveFileAccessMode(n.host)
+	if mode == nodebase.FileAccessDisabled {
+		if scheme, _, _, err := nodebase.ParseFsLocator(n.config.Location); err == nil && scheme != "file" {
+			return nil, fmt.Errorf("fsOut: %w", nodebase.ErrFilesystemAccessDisabled)
+		}
+	}
 	name, err := nodebase.FileFilenameValue(n.config.Filename, n.config.FilenameType, input, n.host, n.GetWorkflowID())
 	if err != nil {
 		return nil, fmt.Errorf("fsOut: %w", err)
@@ -176,13 +182,20 @@ func (n *FsOutNode) Execute(ctx context.Context, input nodestore.MessageInterfac
 	}
 	defer func() { _ = fsys.Close() }()
 	// Local locators honour the host filesystem access policy like
-	// file/fileIn; remote locators are inherently outside it.
+	// file/fileIn. Remote locators cannot be confined to a local root, but
+	// the default disabled posture still denies them explicitly.
 	if _, local := fsys.(nodebase.LocalFs); local {
-		resolved, err := nodebase.ResolveFilePathForHost(n.host, dir)
+		root := ""
+		if n.host != nil {
+			root = n.host.FileRootPath()
+		}
+		resolved, err := nodebase.ResolveFilePathWithMode(mode, root, dir)
 		if err != nil {
 			return nil, fmt.Errorf("fsOut: %w", err)
 		}
 		dir = resolved
+	} else if mode == nodebase.FileAccessDisabled {
+		return nil, fmt.Errorf("fsOut: %w", nodebase.ErrFilesystemAccessDisabled)
 	}
 
 	if n.config.CreateDir {
