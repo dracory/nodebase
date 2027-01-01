@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"github.com/dracory/nodebase"
 	nodestore "github.com/dracory/nodestore"
-	"io"
 	"os"
 	oexec "os/exec"
 	"regexp"
@@ -392,6 +391,11 @@ func (n *ExecNode) executeBuffered(ctx context.Context, input nodestore.MessageI
 	return out, nil
 }
 
+// spawnOutputDrainTimeout bounds how long completion waits for stdout
+// and stderr to close after the direct child exits. It protects flows
+// from inherited descriptors while preserving ordinary trailing output.
+const spawnOutputDrainTimeout = time.Second
+
 // executeSpawn is Node-RED's spawn() path: start the process, stream
 // every stdout chunk to output_1 and stderr chunk to output_2 as a
 // clone of the input message, then emit the exit object on output_3
@@ -403,17 +407,31 @@ func (n *ExecNode) executeSpawn(input nodestore.MessageInterface, st *execState,
 		return nil, errors.New("exec node requires a command")
 	}
 	cmd := oexec.Command(tokens[0], tokens[1:]...)
-	stdout, err := cmd.StdoutPipe()
+	stdout, stdoutW, err := os.Pipe()
 	if err != nil {
 		return nil, err
 	}
-	stderr, err := cmd.StderrPipe()
+	stderr, stderrW, err := os.Pipe()
 	if err != nil {
+		_ = stdout.Close()
+		_ = stdoutW.Close()
 		return nil, err
 	}
+	cmd.Stdout = stdoutW
+	cmd.Stderr = stderrW
 	if err := cmd.Start(); err != nil {
+		_ = stdout.Close()
+		_ = stdoutW.Close()
+		_ = stderr.Close()
+		_ = stderrW.Close()
 		return nil, fmt.Errorf("exec failed: %w", err)
 	}
+	// The parent copies of the write ends must close after Start so the
+	// readers see EOF when the direct child exits. Because these pipes are
+	// owned by the node rather than os/exec, Wait never closes the read
+	// ends underneath active readers.
+	_ = stdoutW.Close()
+	_ = stderrW.Close()
 	st.add(cmd)
 	pid := cmd.Process.Pid
 
@@ -423,7 +441,8 @@ func (n *ExecNode) executeSpawn(input nodestore.MessageInterface, st *execState,
 		})
 	}
 
-	stream := func(r io.Reader, port string) {
+	stream := func(r *os.File, port string) {
+		defer func() { _ = r.Close() }()
 		buf := make([]byte, 64*1024)
 		for {
 			nr, err := r.Read(buf)
@@ -445,13 +464,30 @@ func (n *ExecNode) executeSpawn(input nodestore.MessageInterface, st *execState,
 	go func() { defer wg.Done(); stream(stderr, "output_2") }()
 
 	go func() {
-		// StdoutPipe/StderrPipe documentation forbids Wait before the
-		// pipe readers finish: Wait can close the pipes and drop trailing
-		// output. The readers reach EOF when the process exits, then Wait
-		// reaps it and captures the final process state.
-		wg.Wait()
+		// Reap and unregister the direct child independently of pipe EOF:
+		// descendants may inherit stdout/stderr and keep them open after
+		// the command exits. Completion still follows the drained output,
+		// but only for a bounded post-exit drain window.
 		_ = cmd.Wait()
 		st.remove(pid)
+		drained := make(chan struct{})
+		go func() {
+			wg.Wait()
+			close(drained)
+		}()
+		select {
+		case <-drained:
+		case <-time.After(spawnOutputDrainTimeout):
+			// Closing a file does not reliably interrupt an already-blocked
+			// Read on every platform; a past deadline does on pollable pipes.
+			past := time.Now().Add(-time.Second)
+			if err := stdout.SetReadDeadline(past); err != nil {
+				_ = stdout.Close()
+			}
+			if err := stderr.SetReadDeadline(past); err != nil {
+				_ = stderr.Close()
+			}
+		}
 
 		code, signal := exitCodeAndSignal(cmd.ProcessState)
 		rc := nodebase.ClonePayload(input)
