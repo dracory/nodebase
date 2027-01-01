@@ -56,7 +56,14 @@ func (h *fakeHost) SharedHTTPRouter() nodebase.HTTPRouter               { return
 func (h *fakeHost) HTTPAuthFunc() func(r *http.Request) (string, bool)  { return h.authFunc }
 func (h *fakeHost) QueueService() nodebase.QueueService                 { return nil }
 
-func newNode(cfg *SubmitConfig, host *fakeHost) *SubmitNode {
+type challengeHost struct {
+	*fakeHost
+	allow bool
+}
+
+func (h *challengeHost) HTTPAuthChallengeAllowed(*http.Request) bool { return h.allow }
+
+func newNode(cfg *SubmitConfig, host nodebase.NodeHost) *SubmitNode {
 	return NewSubmitNode(nodestore.NewNode("s1", "submitIn").SetWorkflowID("wf"), cfg, host)
 }
 
@@ -157,6 +164,30 @@ func TestSubmitAdminAuth(t *testing.T) {
 	sub := host.injected[0].GetMetadata()["submit"].(map[string]interface{})
 	if sub["submittedBy"] != "admin-user" {
 		t.Fatalf("submittedBy wrong: %v", sub)
+	}
+}
+
+func TestSubmitAdminAuthChallengePolicy(t *testing.T) {
+	for _, tt := range []struct {
+		name          string
+		host          nodebase.NodeHost
+		wantChallenge bool
+	}{
+		{name: "host without policy keeps challenge", host: &fakeHost{authFunc: func(*http.Request) (string, bool) { return "", false }}, wantChallenge: true},
+		{name: "policy allows challenge", host: &challengeHost{fakeHost: &fakeHost{authFunc: func(*http.Request) (string, bool) { return "", false }}, allow: true}, wantChallenge: true},
+		{name: "policy suppresses challenge", host: &challengeHost{fakeHost: &fakeHost{authFunc: func(*http.Request) (string, bool) { return "", false }}, allow: false}, wantChallenge: false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			n := newNode(&SubmitConfig{Path: "/up", Auth: "admin"}, tt.host)
+			rec := httptest.NewRecorder()
+			n.handleRequest(rec, httptest.NewRequest(http.MethodPost, "/up", bytes.NewReader([]byte("x"))))
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("rejected auth should be 401: %d", rec.Code)
+			}
+			if got := rec.Header().Get("WWW-Authenticate") != ""; got != tt.wantChallenge {
+				t.Fatalf("challenge present = %v, want %v", got, tt.wantChallenge)
+			}
+		})
 	}
 }
 
