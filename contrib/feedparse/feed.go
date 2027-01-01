@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/xml"
 	"net/url"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -286,20 +285,26 @@ func cloneCategories(in []feedCategory) []feedCategory {
 	return out
 }
 
-var mediaRSSHTTPSNamespacePattern = regexp.MustCompile(`xmlns:([A-Za-z_][A-Za-z0-9_.-]*)\s*=\s*["']https://search\.yahoo\.com/mrss/["']`)
-
 func mediaRSSHTTPSPrefixes(data []byte) []string {
-	matches := mediaRSSHTTPSNamespacePattern.FindAllSubmatch(data, -1)
-	prefixes := make([]string, 0, len(matches))
+	decoder := xml.NewDecoder(bytes.NewReader(data))
+	var prefixes []string
 	seen := map[string]bool{}
-	for _, match := range matches {
-		prefix := string(match[1])
-		if !seen[prefix] {
-			seen[prefix] = true
-			prefixes = append(prefixes, prefix)
+	for {
+		token, err := decoder.Token()
+		if err != nil {
+			return prefixes
+		}
+		start, ok := token.(xml.StartElement)
+		if !ok {
+			continue
+		}
+		for _, attr := range start.Attr {
+			if attr.Name.Space == "xmlns" && strings.TrimSpace(attr.Value) == "https://search.yahoo.com/mrss/" && !seen[attr.Name.Local] {
+				seen[attr.Name.Local] = true
+				prefixes = append(prefixes, attr.Name.Local)
+			}
 		}
 	}
-	return prefixes
 }
 
 // mergeMediaRSSNamespaceAliases copies HTTPS Media RSS aliases into the
