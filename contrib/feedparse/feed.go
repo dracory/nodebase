@@ -291,8 +291,8 @@ func cloneCategories(in []feedCategory) []feedCategory {
 }
 
 var mediaRSSHTTPSNamespaceAttrs = []*regexp.Regexp{
-	regexp.MustCompile(`xmlns(?::[A-Za-z_][A-Za-z0-9_.-]*)?\s*=\s*"https://search\.yahoo\.com/mrss/?"`),
-	regexp.MustCompile(`xmlns(?::[A-Za-z_][A-Za-z0-9_.-]*)?\s*=\s*'https://search\.yahoo\.com/mrss/?'`),
+	regexp.MustCompile(`xmlns(?::[\p{L}_][\p{L}\p{N}_.-]*)?\s*=\s*"https://search\.yahoo\.com/mrss/?"`),
+	regexp.MustCompile(`xmlns(?::[\p{L}_][\p{L}\p{N}_.-]*)?\s*=\s*'https://search\.yahoo\.com/mrss/?'`),
 }
 
 // canonicalMediaRSSInput maps the accepted HTTPS Media RSS namespace alias
