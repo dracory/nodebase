@@ -31,10 +31,8 @@ package mysql
 import (
 	"context"
 	"database/sql"
-	"database/sql/driver"
 	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -818,21 +816,6 @@ func sqlLeadingWords(sqlText string, limit int) []string {
 	return words
 }
 
-func driverNamedValues(args []any) ([]driver.NamedValue, error) {
-	if len(args) == 0 {
-		return nil, nil
-	}
-	out := make([]driver.NamedValue, len(args))
-	for i, arg := range args {
-		value, err := driver.DefaultParameterConverter.ConvertValue(arg)
-		if err != nil {
-			return nil, fmt.Errorf("mysql: positional parameter %d: %w", i+1, err)
-		}
-		out[i] = driver.NamedValue{Ordinal: i + 1, Value: value}
-	}
-	return out, nil
-}
-
 // executeQuery executes one or more MySQL statements and preserves the
 // result-kind distinction of the reference mysql2 client: row-returning
 // statements produce arrays of row objects, while writes produce result
@@ -861,47 +844,33 @@ func executeQuery(ctx context.Context, db *sql.DB, query string, args []any) (an
 	}
 	defer func() { _ = conn.Close() }()
 
-	var result any
-	err = conn.Raw(func(raw any) error {
-		results := make([]any, 0, len(statements))
-		offset := 0
-		for _, statement := range statements {
-			end := offset + statement.placeholders
-			statementResult, err := executeMySQLStatement(ctx, raw, statement, args[offset:end])
-			if err != nil {
-				return err
-			}
-			results = append(results, statementResult)
-			offset = end
-		}
-		if len(results) == 1 {
-			result = results[0]
-		} else {
-			result = results
-		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
-	return result, nil
-}
-
-func executeMySQLStatement(ctx context.Context, raw any, statement mysqlStatement, args []any) (any, error) {
-	namedArgs, err := driverNamedValues(args)
-	if err != nil {
-		return nil, err
-	}
-	if statement.returnsRows {
-		queryer, ok := raw.(driver.QueryerContext)
-		if !ok {
-			return nil, fmt.Errorf("mysql: driver connection does not support queries")
-		}
-		rows, err := queryer.QueryContext(ctx, statement.text, namedArgs)
+	results := make([]any, 0, len(statements))
+	offset := 0
+	for _, statement := range statements {
+		end := offset + statement.placeholders
+		statementResult, err := executeMySQLStatement(ctx, conn, statement, args[offset:end])
 		if err != nil {
 			return nil, err
 		}
-		result, readErr := readDriverRows(rows)
+		results = append(results, statementResult)
+		offset = end
+	}
+	if len(results) == 1 {
+		return results[0], nil
+	}
+	return results, nil
+}
+
+// executeMySQLStatement uses database/sql rather than the raw driver so the
+// driver's prepared-statement fallback still applies when client-side
+// interpolation is unsafe for a legacy charset.
+func executeMySQLStatement(ctx context.Context, conn *sql.Conn, statement mysqlStatement, args []any) (any, error) {
+	if statement.returnsRows {
+		rows, err := conn.QueryContext(ctx, statement.text, args...)
+		if err != nil {
+			return nil, err
+		}
+		result, readErr := readSQLRows(rows)
 		closeErr := rows.Close()
 		if readErr != nil {
 			return nil, readErr
@@ -912,18 +881,14 @@ func executeMySQLStatement(ctx context.Context, raw any, statement mysqlStatemen
 		return result, nil
 	}
 
-	execer, ok := raw.(driver.ExecerContext)
-	if !ok {
-		return nil, fmt.Errorf("mysql: driver connection does not support statements")
-	}
-	res, err := execer.ExecContext(ctx, statement.text, namedArgs)
+	res, err := conn.ExecContext(ctx, statement.text, args...)
 	if err != nil {
 		return nil, err
 	}
 	return mysqlResultHeader(res)
 }
 
-func mysqlResultHeader(res driver.Result) (map[string]any, error) {
+func mysqlResultHeader(res sql.Result) (map[string]any, error) {
 	affected, err := res.RowsAffected()
 	if err != nil {
 		return nil, err
@@ -938,24 +903,20 @@ func mysqlResultHeader(res driver.Result) (map[string]any, error) {
 	}, nil
 }
 
-func readDriverRows(rows driver.Rows) (any, error) {
+func readSQLRows(rows *sql.Rows) (any, error) {
 	sets := make([]any, 0, 1)
 	for {
-		set, err := readCurrentResultSet(rows)
+		set, err := readCurrentSQLResultSet(rows)
 		if err != nil {
 			return nil, err
 		}
 		sets = append(sets, set)
-		next, ok := rows.(driver.RowsNextResultSet)
-		if !ok || !next.HasNextResultSet() {
+		if !rows.NextResultSet() {
 			break
 		}
-		if err := next.NextResultSet(); err != nil {
-			if err == io.EOF {
-				break
-			}
-			return nil, err
-		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	if len(sets) == 1 {
 		return sets[0], nil
@@ -963,30 +924,37 @@ func readDriverRows(rows driver.Rows) (any, error) {
 	return sets, nil
 }
 
-func readCurrentResultSet(rows driver.Rows) ([]map[string]any, error) {
-	cols := rows.Columns()
-	columnTypes := make([]string, len(cols))
-	if typer, ok := rows.(driver.RowsColumnTypeDatabaseTypeName); ok {
-		for i := range cols {
-			columnTypes[i] = typer.ColumnTypeDatabaseTypeName(i)
-		}
+func readCurrentSQLResultSet(rows *sql.Rows) ([]map[string]any, error) {
+	cols, err := rows.Columns()
+	if err != nil {
+		return nil, err
 	}
+	types, _ := rows.ColumnTypes()
 	// Node-RED parity: mysql2 yields a non-nil array for an empty result set.
 	out := make([]map[string]any, 0)
-	dest := make([]driver.Value, len(cols))
-	for {
-		if err := rows.Next(dest); err != nil {
-			if err == io.EOF {
-				return out, nil
-			}
+	for rows.Next() {
+		values := make([]any, len(cols))
+		dest := make([]any, len(cols))
+		for i := range values {
+			dest[i] = &values[i]
+		}
+		if err := rows.Scan(dest...); err != nil {
 			return nil, err
 		}
 		row := make(map[string]any, len(cols))
 		for i, c := range cols {
-			row[c] = normalizeValue(dest[i], columnTypes[i])
+			databaseType := ""
+			if i < len(types) {
+				databaseType = types[i].DatabaseTypeName()
+			}
+			row[c] = normalizeValue(values[i], databaseType)
 		}
 		out = append(out, row)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // normalizeValue decodes driver values the way mysql2 does with

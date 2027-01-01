@@ -415,16 +415,6 @@ func TestMySQLStatementReturnsRowsCompatibilityEdges(t *testing.T) {
 	}
 }
 
-func TestDriverNamedValuesConvertsFloat32(t *testing.T) {
-	args, err := driverNamedValues([]any{float32(1.5)})
-	if err != nil {
-		t.Fatalf("driverNamedValues: %v", err)
-	}
-	if got, ok := args[0].Value.(float64); !ok || got != 1.5 {
-		t.Fatalf("float32 converted to %#v (%T)", args[0].Value, args[0].Value)
-	}
-}
-
 func TestBuildConnectionSpecLegacyCharsetDisablesInterpolation(t *testing.T) {
 	spec, err := buildConnectionSpec(map[string]any{"host": "h", "db": "d", "charset": "gbk"})
 	if err != nil {
