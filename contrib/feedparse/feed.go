@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/xml"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -289,23 +290,22 @@ func cloneCategories(in []feedCategory) []feedCategory {
 	return out
 }
 
+var mediaRSSHTTPSNamespaceAttrs = []*regexp.Regexp{
+	regexp.MustCompile(`xmlns(?::[A-Za-z_][A-Za-z0-9_.-]*)?\s*=\s*"https://search\.yahoo\.com/mrss/?"`),
+	regexp.MustCompile(`xmlns(?::[A-Za-z_][A-Za-z0-9_.-]*)?\s*=\s*'https://search\.yahoo\.com/mrss/?'`),
+}
+
 // canonicalMediaRSSInput maps the accepted HTTPS Media RSS namespace alias
 // onto the canonical HTTP spelling before gofeed parses the document. Gofeed
 // canonicalizes the latter by resolved namespace URI, which makes extraction
-// independent of the feed's chosen prefix. Only quoted namespace URI tokens are
-// rewritten, not arbitrary text containing the same URL.
+// independent of the feed's chosen prefix. Only xmlns attribute values are
+// rewritten; the same URL in a link, identifier, or text remains unchanged.
 func canonicalMediaRSSInput(data []byte) []byte {
 	out := data
-	for _, quote := range []byte{'"', '\''} {
-		for _, slash := range []string{"/", ""} {
-			from := []byte{quote}
-			from = append(from, []byte("https://search.yahoo.com/mrss"+slash)...)
-			from = append(from, quote)
-			to := []byte{quote}
-			to = append(to, []byte("http://search.yahoo.com/mrss"+slash)...)
-			to = append(to, quote)
-			out = bytes.ReplaceAll(out, from, to)
-		}
+	for _, pattern := range mediaRSSHTTPSNamespaceAttrs {
+		out = pattern.ReplaceAllFunc(out, func(match []byte) []byte {
+			return bytes.Replace(match, []byte("https://"), []byte("http://"), 1)
+		})
 	}
 	return out
 }

@@ -477,6 +477,25 @@ func TestParseFeedMediaRSSEmptyThumbnailFallsThrough(t *testing.T) {
 	}
 }
 
+func TestParseFeedMediaRSSHTTPSNamespaceRewriteLeavesLinksUntouched(t *testing.T) {
+	const linkFeed = `<rss version="2.0" xmlns:media="https://search.yahoo.com/mrss/"><channel>
+		<title>F</title><link>https://example.com/</link>
+		<item><title>E</title><link>https://search.yahoo.com/mrss/</link>
+			<media:content url="https://example.com/video.mp4" type="video/mp4"/>
+		</item>
+	</channel></rss>`
+	feed, err := parseFeed([]byte(linkFeed))
+	if err != nil {
+		t.Fatalf("parseFeed: %v", err)
+	}
+	if got := stringValue(feed.Items[0].URL); got != "https://search.yahoo.com/mrss/" {
+		t.Fatalf("item link rewritten to %q", got)
+	}
+	if len(feed.Items[0].Media) != 1 {
+		t.Fatalf("media missing: %+v", feed.Items[0])
+	}
+}
+
 func TestParseFeedRejectsNonFeed(t *testing.T) {
 	if _, err := parseFeed([]byte(`{"not":"a feed"}`)); err == nil {
 		t.Fatal("expected error for non-feed document")
