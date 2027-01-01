@@ -7,6 +7,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -106,6 +107,33 @@ func TestFsOutDisabledRejectsLocalAndRemote(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "filesystem access disabled") {
 			t.Fatalf("location %q should fail closed: %v", location, err)
 		}
+	}
+}
+
+func TestFsOutConfinedRejectsSymlinkEscape(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation requires platform privileges")
+	}
+	root := t.TempDir()
+	outside := t.TempDir()
+	outsideFile := filepath.Join(outside, "escape.txt")
+	if err := os.WriteFile(outsideFile, []byte("original"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outsideFile, filepath.Join(root, "out.txt")); err != nil {
+		t.Fatal(err)
+	}
+	for _, overwrite := range []string{"false", "true"} {
+		host := testhost.New(nodebase.FileAccessConfined, root)
+		n := NewFsOutNode(nodestore.NewNode("f1", "fsOut"), &FsOutConfig{Location: root, Filename: "out.txt", OverwriteFile: overwrite}, host)
+		_, err := n.Execute(context.Background(), nodestore.NewMessage().SetPayload("evil"))
+		if err == nil || !strings.Contains(err.Error(), "escapes file root") {
+			t.Fatalf("overwrite %q should reject the symlink escape: %v", overwrite, err)
+		}
+	}
+	b, err := os.ReadFile(outsideFile)
+	if err != nil || string(b) != "original" {
+		t.Fatalf("outside file changed: %q, %v", b, err)
 	}
 }
 

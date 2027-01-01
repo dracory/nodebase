@@ -6,7 +6,9 @@ package nodebase
 
 import (
 	"bytes"
+	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -142,6 +144,31 @@ func TestResolveFilePath(t *testing.T) {
 	}
 	if _, err := ResolveFilePath(root, filepath.Join(root, "..", "escape.txt")); err == nil {
 		t.Fatal(".. escape should be rejected")
+	}
+}
+
+func TestResolveFilePathNestedSymlinkContainment(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation requires platform privileges")
+	}
+	root := t.TempDir()
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(root, "outside-link")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveFilePath(root, filepath.Join(root, "outside-link", "missing", "file.txt")); err == nil {
+		t.Fatal("nested missing path through an outside symlink should be rejected")
+	}
+
+	realDir := filepath.Join(root, "real")
+	if err := os.Mkdir(realDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realDir, filepath.Join(root, "inside-link")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ResolveFilePath(root, filepath.Join(root, "inside-link", "missing", "file.txt")); err != nil {
+		t.Fatalf("symlink staying inside the root should resolve: %v", err)
 	}
 }
 

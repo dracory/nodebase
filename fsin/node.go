@@ -286,11 +286,24 @@ func (n *FsInNode) emitFile(fullPath string, e nodebase.FsEntry) {
 		"filesize": e.Size,
 		"location": n.config.Location,
 	}).SetTimestamp(time.Now())
+	readPath := fullPath
+	if _, local := fsys.(nodebase.LocalFs); local {
+		resolved, err := nodebase.ResolveFilePathForHost(n.host, fullPath)
+		if err != nil {
+			n.host.EmitEvent(n.workflowID, n.GetID(), "fsIn", "warn",
+				fmt.Sprintf("fsIn read of %q failed: %v", fullPath, err))
+			n.mu.Lock()
+			delete(n.seen, e.Name)
+			n.mu.Unlock()
+			return
+		}
+		readPath = resolved
+	}
 	switch n.config.Format {
 	case "path":
 		payload.SetPayload(fullPath)
 	default:
-		raw, err := fsys.ReadFile(fullPath)
+		raw, err := fsys.ReadFile(readPath)
 		if err != nil {
 			n.host.EmitEvent(n.workflowID, n.GetID(), "fsIn", "warn",
 				fmt.Sprintf("fsIn read of %q failed: %v", fullPath, err))

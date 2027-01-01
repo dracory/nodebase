@@ -8,6 +8,8 @@ import (
 	"github.com/dracory/nodebase"
 	nodestore "github.com/dracory/nodestore"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 )
 
@@ -184,11 +186,12 @@ func (n *FsOutNode) Execute(ctx context.Context, input nodestore.MessageInterfac
 	// Local locators honour the host filesystem access policy like
 	// file/fileIn. Remote locators cannot be confined to a local root, but
 	// the default disabled posture still denies them explicitly.
-	if _, local := fsys.(nodebase.LocalFs); local {
-		root := ""
-		if n.host != nil {
-			root = n.host.FileRootPath()
-		}
+	_, isLocal := fsys.(nodebase.LocalFs)
+	root := ""
+	if n.host != nil {
+		root = n.host.FileRootPath()
+	}
+	if isLocal {
 		resolved, err := nodebase.ResolveFilePathWithMode(mode, root, dir)
 		if err != nil {
 			return nil, fmt.Errorf("fsOut: %w", err)
@@ -213,6 +216,13 @@ func (n *FsOutNode) Execute(ctx context.Context, input nodestore.MessageInterfac
 	}
 
 	final := fsys.Join(dir, name)
+	if isLocal && mode == nodebase.FileAccessConfined {
+		resolved, err := nodebase.ResolveFilePathWithMode(mode, root, final)
+		if err != nil {
+			return nil, fmt.Errorf("fsOut: %w", err)
+		}
+		final = resolved
+	}
 	if n.config.OverwriteFile == "false" {
 		if err := fsys.AppendFile(final, content); err != nil {
 			return nil, fmt.Errorf("fsOut append failed: %w", err)
@@ -223,22 +233,50 @@ func (n *FsOutNode) Execute(ctx context.Context, input nodestore.MessageInterfac
 				return nil, fmt.Errorf("fsOut delete failed: %w", err)
 			}
 		}
-		// Atomic-ish publish: write a tmp sibling then rename so a
-		// consumer never sees a truncated file. FTP rename is not
-		// atomic (documented) but never yields a partial final file.
-		tmp := final + ".tmp"
-		if err := fsys.WriteFile(tmp, content); err != nil {
-			return nil, fmt.Errorf("fsOut write failed: %w", err)
-		}
-		if err := fsys.Rename(tmp, final); err != nil {
-			_ = fsys.Remove(tmp)
-			return nil, fmt.Errorf("fsOut commit failed: %w", err)
+		if isLocal && mode == nodebase.FileAccessConfined {
+			// CreateTemp uses O_EXCL, so a pre-existing symlink at the
+			// temporary path cannot redirect the write outside the root.
+			if err := writeLocalAtomic(final, content); err != nil {
+				return nil, fmt.Errorf("fsOut write failed: %w", err)
+			}
+		} else {
+			// Atomic-ish publish: write a tmp sibling then rename so a
+			// consumer never sees a truncated file. FTP rename is not
+			// atomic (documented) but never yields a partial final file.
+			tmp := final + ".tmp"
+			if err := fsys.WriteFile(tmp, content); err != nil {
+				return nil, fmt.Errorf("fsOut write failed: %w", err)
+			}
+			if err := fsys.Rename(tmp, final); err != nil {
+				_ = fsys.Remove(tmp)
+				return nil, fmt.Errorf("fsOut commit failed: %w", err)
+			}
 		}
 	}
 
 	metadata := nodebase.CloneMetadata(input)
 	metadata["filename"] = final
 	return nodestore.NewMessage().SetPayload(input.GetPayload()).SetMetadata(metadata).SetTimestamp(input.GetTimestamp()), nil
+}
+
+func writeLocalAtomic(final string, content []byte) error {
+	tmpFile, err := os.CreateTemp(filepath.Dir(final), "."+filepath.Base(final)+".tmp-")
+	if err != nil {
+		return err
+	}
+	tmp := tmpFile.Name()
+	defer func() { _ = os.Remove(tmp) }()
+	if _, err := tmpFile.Write(content); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp, 0644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, final)
 }
 
 // baseName reduces a message-supplied filename to its last path

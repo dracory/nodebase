@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"testing"
 	"time"
@@ -20,9 +21,11 @@ import (
 
 // fakeHost captures emitted payloads and events.
 type fakeHost struct {
-	mu      sync.Mutex // guards emitted/events — the poll loop emits from a goroutine
-	emitted []nodestore.MessageInterface
-	events  []string
+	mu       sync.Mutex // guards emitted/events — the poll loop emits from a goroutine
+	emitted  []nodestore.MessageInterface
+	events   []string
+	fileMode nodebase.FileAccessMode
+	fileRoot string
 }
 
 func (h *fakeHost) Emit(wf, nodeID string, p nodestore.MessageInterface, ports []string) error {
@@ -60,12 +63,17 @@ func (h *fakeHost) ExecuteDownstream(ctx context.Context, wf, from string, w nod
 func (h *fakeHost) NodeEnv(wf, nodeID, name string) (interface{}, bool) { return nil, false }
 func (h *fakeHost) ResolvedContextStore() nodebase.ContextStore         { return nil }
 func (h *fakeHost) LoadTLSConfig(wf, ref string) (*tls.Config, error)   { return nil, nil }
-func (h *fakeHost) FileRootPath() string                                { return "" }
-func (h *fakeHost) FileAccessMode() nodebase.FileAccessMode             { return nodebase.FileAccessUnrestricted }
-func (h *fakeHost) ExecAllowed() bool                                   { return false }
-func (h *fakeHost) SharedHTTPRouter() nodebase.HTTPRouter               { return nil }
-func (h *fakeHost) HTTPAuthFunc() func(r *http.Request) (string, bool)  { return nil }
-func (h *fakeHost) QueueService() nodebase.QueueService                 { return nil }
+func (h *fakeHost) FileRootPath() string                                { return h.fileRoot }
+func (h *fakeHost) FileAccessMode() nodebase.FileAccessMode {
+	if h.fileMode == nodebase.FileAccessDisabled && h.fileRoot == "" {
+		return nodebase.FileAccessUnrestricted
+	}
+	return h.fileMode
+}
+func (h *fakeHost) ExecAllowed() bool                                  { return false }
+func (h *fakeHost) SharedHTTPRouter() nodebase.HTTPRouter              { return nil }
+func (h *fakeHost) HTTPAuthFunc() func(r *http.Request) (string, bool) { return nil }
+func (h *fakeHost) QueueService() nodebase.QueueService                { return nil }
 
 func newNode(cfg *FsInConfig, host *fakeHost) *FsInNode {
 	return NewFsInNode(nodestore.NewNode("f1", "fsIn").SetWorkflowID("wf"), cfg, host)
@@ -155,6 +163,36 @@ func TestFsInDeleteAfterEmit(t *testing.T) {
 		_, err := os.Stat(p)
 		return os.IsNotExist(err)
 	}, "file deletion")
+}
+
+func TestFsInConfinedDoesNotReadSymlinkEscape(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation requires platform privileges")
+	}
+	root := t.TempDir()
+	outside := t.TempDir()
+	secret := filepath.Join(outside, "secret.txt")
+	if err := os.WriteFile(secret, []byte("secret"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secret, filepath.Join(root, "link.txt")); err != nil {
+		t.Fatal(err)
+	}
+	host := &fakeHost{fileMode: nodebase.FileAccessConfined, fileRoot: root}
+	n := newNode(&FsInConfig{Location: root, Interval: 0.02}, host)
+	defer func() { _ = n.Stop() }()
+	if _, err := n.Execute(context.Background(), nodestore.NewMessage()); err != nil {
+		t.Fatalf("execute failed: %v", err)
+	}
+	waitFor(t, func() bool {
+		host.mu.Lock()
+		defer host.mu.Unlock()
+		return len(host.events) > 0
+	}, "symlink escape warning")
+	time.Sleep(60 * time.Millisecond)
+	if emitted := host.emittedMsgs(); len(emitted) != 0 {
+		t.Fatalf("symlink escape should not emit file content: %v", emitted)
+	}
 }
 
 func TestFsInBadLocatorAndStop(t *testing.T) {

@@ -70,6 +70,31 @@ func ResolveFileAccessMode(host NodeHost) FileAccessMode {
 // the default disabled access policy.
 var ErrFilesystemAccessDisabled = errors.New("filesystem access disabled: configure a file root or explicitly enable unrestricted filesystem access")
 
+// resolveDeepestSymlinkedPath resolves path through its deepest
+// existing ancestor when path itself does not exist yet. Missing path
+// suffixes are reattached lexically after the ancestor resolution.
+func resolveDeepestSymlinkedPath(path string) string {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved
+	}
+	missing := []string{}
+	cur := path
+	for {
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return path
+		}
+		missing = append(missing, filepath.Base(cur))
+		cur = parent
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil {
+			for i := len(missing) - 1; i >= 0; i-- {
+				resolved = filepath.Join(resolved, missing[i])
+			}
+			return resolved
+		}
+	}
+}
+
 // ResolveFilePath applies a confined FileRoot sandbox. Empty root is no
 // longer unrestricted: it is a disabled filesystem policy and returns a
 // clear error. Use ResolveFilePathWithMode for the explicit three-state
@@ -92,15 +117,11 @@ func ResolveFilePath(root, name string) (string, error) {
 	// Resolve symlinks before the containment check: a symlink inside
 	// the root pointing outside must not be a clean escape (CWE-59).
 	// EvalSymlinks fails when the target does not exist yet (create
-	// mode), so fall back to the parent directory's resolution.
-	if resolved, err := filepath.EvalSymlinks(rootAbs); err == nil {
-		rootAbs = resolved
-	}
-	if resolved, err := filepath.EvalSymlinks(pathAbs); err == nil {
-		pathAbs = resolved
-	} else if resolved, err := filepath.EvalSymlinks(filepath.Dir(pathAbs)); err == nil {
-		pathAbs = filepath.Join(resolved, filepath.Base(pathAbs))
-	}
+	// mode), so resolve the deepest existing ancestor and reattach the
+	// missing suffix. Resolving only the immediate parent would miss a
+	// symlinked grandparent for a create several levels below it.
+	rootAbs = resolveDeepestSymlinkedPath(rootAbs)
+	pathAbs = resolveDeepestSymlinkedPath(pathAbs)
 	rel, err := filepath.Rel(rootAbs, pathAbs)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return "", fmt.Errorf("filename %q escapes file root %q", name, root)
