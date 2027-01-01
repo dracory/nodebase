@@ -384,6 +384,99 @@ func TestParseFeedMediaRSSXMLBase(t *testing.T) {
 	}
 }
 
+func TestParseFeedMediaRSSForeignEntryDoesNotShiftArticles(t *testing.T) {
+	const foreignEntry = `<rss version="2.0" xmlns:m="http://search.yahoo.com/mrss/" xmlns:ext="https://example.com/ext"><channel>
+		<title>F</title><link>https://example.com/</link>
+		<ext:entry><m:content url="https://example.com/foreign.mp4"/></ext:entry>
+		<item><title>A</title><link>https://example.com/a</link><m:content url="https://example.com/a.mp4"/></item>
+		<item><title>B</title><link>https://example.com/b</link><m:content url="https://example.com/b.mp4"/></item>
+	</channel></rss>`
+	feed, err := parseFeed([]byte(foreignEntry))
+	if err != nil {
+		t.Fatalf("parseFeed: %v", err)
+	}
+	if len(feed.Items) != 2 || len(feed.Items[0].Media) != 1 || len(feed.Items[1].Media) != 1 {
+		t.Fatalf("media shape = %+v", feed.Items)
+	}
+	if feed.Items[0].Media[0].URL != "https://example.com/a.mp4" || feed.Items[1].Media[0].URL != "https://example.com/b.mp4" {
+		t.Fatalf("media misaligned: %+v", feed.Items)
+	}
+}
+
+func utf16LEASCII(s string) []byte {
+	out := []byte{0xff, 0xfe}
+	for i := 0; i < len(s); i++ {
+		out = append(out, s[i], 0)
+	}
+	return out
+}
+
+func TestParseFeedMediaRSSUTF16AndHTMLEntity(t *testing.T) {
+	const utf16Feed = `<?xml version="1.0" encoding="UTF-16"?><rss version="2.0" xmlns:m="http://search.yahoo.com/mrss/"><channel>
+		<title>F&nbsp;Feed</title><link>https://example.com/</link>
+		<item><title>E</title><link>https://example.com/e</link>
+			<m:content url="https://example.com/video.mp4" type="video/mp4"/>
+		</item>
+	</channel></rss>`
+	feed, err := parseFeed(utf16LEASCII(utf16Feed))
+	if err != nil {
+		t.Fatalf("parseFeed: %v", err)
+	}
+	if len(feed.Items) != 1 || len(feed.Items[0].Media) != 1 {
+		t.Fatalf("media shape = %+v, want UTF-16 attachment", feed.Items)
+	}
+}
+
+func TestParseFeedMediaRSSThumbnailOwnXMLBase(t *testing.T) {
+	const thumbnailBase = `<rss version="2.0" xmlns:m="http://search.yahoo.com/mrss/" xml:base="https://example.com/video/"><channel>
+		<title>F</title><link>https://example.com/</link>
+		<item><title>E</title><link>https://example.com/e</link>
+			<m:content url="clip.mp4"><m:thumbnail xml:base="https://cdn.example.com/posters/" url="clip.jpg"/></m:content>
+		</item>
+	</channel></rss>`
+	feed, err := parseFeed([]byte(thumbnailBase))
+	if err != nil {
+		t.Fatalf("parseFeed: %v", err)
+	}
+	media := feed.Items[0].Media[0]
+	if media.URL != "https://example.com/video/clip.mp4" || stringValue(media.Image) != "https://cdn.example.com/posters/clip.jpg" {
+		t.Fatalf("media base resolution = %+v", media)
+	}
+}
+
+func TestParseFeedMediaRSSRelativeXMLBaseDedupesEnclosure(t *testing.T) {
+	const relativeBase = `<rss version="2.0" xmlns:m="http://search.yahoo.com/mrss/" xml:base="/media/"><channel>
+		<title>F</title><link>https://example.com/</link>
+		<item><title>E</title><link>https://example.com/e</link>
+			<enclosure url="clip.mp4" type="video/mp4" length="10"/>
+			<m:content url="clip.mp4" type="video/mp4"/>
+		</item>
+	</channel></rss>`
+	feed, err := parseFeed([]byte(relativeBase))
+	if err != nil {
+		t.Fatalf("parseFeed: %v", err)
+	}
+	if len(feed.Items) != 1 || len(feed.Items[0].Media) != 1 || feed.Items[0].Media[0].URL != "/media/clip.mp4" {
+		t.Fatalf("relative-base media = %+v", feed.Items)
+	}
+}
+
+func TestParseFeedMediaRSSEmptyThumbnailFallsThrough(t *testing.T) {
+	const emptyFirst = `<rss version="2.0" xmlns:m="http://search.yahoo.com/mrss/"><channel>
+		<title>F</title><link>https://example.com/</link>
+		<item><title>E</title><link>https://example.com/e</link>
+			<m:content url="https://example.com/video.mp4"><m:thumbnail/><m:thumbnail url="https://example.com/thumb.jpg"/></m:content>
+		</item>
+	</channel></rss>`
+	feed, err := parseFeed([]byte(emptyFirst))
+	if err != nil {
+		t.Fatalf("parseFeed: %v", err)
+	}
+	if got := stringValue(feed.Items[0].Media[0].Image); got != "https://example.com/thumb.jpg" {
+		t.Fatalf("thumbnail = %q", got)
+	}
+}
+
 func TestParseFeedRejectsNonFeed(t *testing.T) {
 	if _, err := parseFeed([]byte(`{"not":"a feed"}`)); err == nil {
 		t.Fatal("expected error for non-feed document")

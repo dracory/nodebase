@@ -16,7 +16,9 @@
 //     produced by sqlstring-format) with msg.payload as bind values:
 //     an array binds positionally to '?' placeholders; an object binds
 //     to ':name' placeholders; anything else runs the query verbatim.
-//     Result rows replace msg.payload.
+//     Row results replace msg.payload; write statements instead expose the
+//     mysql2-style result header (insertId/affectedRows), and batches expose
+//     one result per statement.
 //
 // Migration note: flowimport rewrites each "mysql" node's "mydb"
 // reference into inline host/port/db/tz/charset fields, because
@@ -29,8 +31,10 @@ package mysql
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -251,20 +255,18 @@ func (n *QueryNode) Execute(ctx context.Context, input nodestore.MessageInterfac
 	}
 
 	args, named := bindArgs(input.GetPayload())
-	var rows []map[string]any
 	if named != nil {
 		query = expandNamedParams(query, named)
-		rows, err = queryRows(ctx, db, query)
-	} else {
-		rows, err = queryRowsArgs(ctx, db, query, args)
+		args = nil
 	}
+	result, err := executeQuery(ctx, db, query, args)
 	if err != nil {
 		if os.Getenv("NODERUN_DEBUG_SQL") == "1" {
 			return nil, fmt.Errorf("mysql query failed: %w\nquery: %s\nargs: %v", err, query, args)
 		}
 		return nil, fmt.Errorf("mysql query failed: %w", err)
 	}
-	return input.SetPayload(rows), nil
+	return input.SetPayload(result), nil
 }
 
 // resolveConnection merges inline config fields with an optional referenced
@@ -377,6 +379,10 @@ func buildConnectionSpec(d map[string]any) (connectionSpec, error) {
 	cfg.DBName = stringOf(d["db"])
 	cfg.ParseTime = true
 	cfg.MultiStatements = true
+	// The reference mysql2 query API formats positional parameters on the
+	// client. Interpolation also keeps multi-statement batches on the text
+	// protocol; MySQL prepared statements cannot execute those batches.
+	cfg.InterpolateParams = true
 	cfg.Timeout = 30 * time.Second
 	cfg.TLSConfig = tlsMode
 	cfg.Loc = location
@@ -490,43 +496,348 @@ func escapeValue(v any) string {
 	}
 }
 
-// queryRows runs a parameterless query and returns rows as
-// []map[string]any with []byte text columns decoded to strings.
-func queryRows(ctx context.Context, db *sql.DB, query string) ([]map[string]any, error) {
-	return queryRowsArgs(ctx, db, query, nil)
+// mysqlStatement is one statement in a multi-statement batch. The split is
+// lexical only: it understands strings, quoted identifiers, and comments so
+// semicolons and placeholders inside them do not affect batching.
+type mysqlStatement struct {
+	text         string
+	placeholders int
+	returnsRows  bool
 }
 
-func queryRowsArgs(ctx context.Context, db *sql.DB, query string, args []any) ([]map[string]any, error) {
-	rows, err := db.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-	cols, err := rows.Columns()
-	if err != nil {
-		return nil, err
-	}
-	// Node-RED parity: mysql2 always yields an array, so an empty
-	// result set must be a non-nil empty slice — a nil payload becomes
-	// undefined/null in JS and breaks downstream array consumers
-	// (e.g. rows.findIndex throwing TypeError).
-	out := make([]map[string]any, 0)
-	for rows.Next() {
-		vals := make([]any, len(cols))
-		ptrs := make([]any, len(cols))
-		for i := range vals {
-			ptrs[i] = &vals[i]
+func splitMySQLStatements(query string) []mysqlStatement {
+	// Procedure-like definitions contain semicolon-separated bodies. The
+	// server must parse those as one CREATE statement, so do not split them.
+	if isMySQLProgramDefinition(query) {
+		trimmed := strings.TrimSpace(query)
+		if trimmed == "" {
+			return nil
 		}
-		if err := rows.Scan(ptrs...); err != nil {
+		return []mysqlStatement{{text: trimmed, returnsRows: mysqlStatementReturnsRows(trimmed)}}
+	}
+
+	var out []mysqlStatement
+	var b strings.Builder
+	placeholders := 0
+	state := byte(0) // 0 normal, '\'', '"', '`', line comment 'l', block comment 'b'
+	for i := 0; i < len(query); i++ {
+		c := query[i]
+		var next byte
+		if i+1 < len(query) {
+			next = query[i+1]
+		}
+		switch state {
+		case '\'':
+			b.WriteByte(c)
+			if c == '\\' && i+1 < len(query) {
+				i++
+				b.WriteByte(query[i])
+			} else if c == '\'' {
+				state = 0
+			}
+			continue
+		case '"':
+			b.WriteByte(c)
+			if c == '\\' && i+1 < len(query) {
+				i++
+				b.WriteByte(query[i])
+			} else if c == '"' {
+				state = 0
+			}
+			continue
+		case '`':
+			b.WriteByte(c)
+			if c == '`' {
+				state = 0
+			}
+			continue
+		case 'l':
+			b.WriteByte(c)
+			if c == '\n' {
+				state = 0
+			}
+			continue
+		case 'b':
+			b.WriteByte(c)
+			if c == '*' && next == '/' {
+				i++
+				b.WriteByte(query[i])
+				state = 0
+			}
+			continue
+		}
+
+		if c == '\'' || c == '"' || c == '`' {
+			state = c
+			b.WriteByte(c)
+			continue
+		}
+		if c == '-' && next == '-' && i+2 < len(query) && (query[i+2] == ' ' || query[i+2] == '\t' || query[i+2] == '\n' || query[i+2] == '\r') {
+			state = 'l'
+			b.WriteByte(c)
+			continue
+		}
+		if c == '#' {
+			state = 'l'
+			b.WriteByte(c)
+			continue
+		}
+		if c == '/' && next == '*' {
+			state = 'b'
+			b.WriteByte(c)
+			continue
+		}
+		if c == '?' {
+			placeholders++
+		}
+		if c == ';' {
+			text := strings.TrimSpace(b.String())
+			if text != "" {
+				out = append(out, mysqlStatement{text: text, placeholders: placeholders, returnsRows: mysqlStatementReturnsRows(text)})
+			}
+			b.Reset()
+			placeholders = 0
+			continue
+		}
+		b.WriteByte(c)
+	}
+	text := strings.TrimSpace(b.String())
+	if text != "" {
+		out = append(out, mysqlStatement{text: text, placeholders: placeholders, returnsRows: mysqlStatementReturnsRows(text)})
+	}
+	return out
+}
+
+func isMySQLProgramDefinition(query string) bool {
+	words := sqlLeadingWords(query, 8)
+	if len(words) < 3 || words[0] != "create" {
+		return false
+	}
+	for _, word := range words[1:] {
+		switch word {
+		case "procedure", "function", "trigger", "event":
+			return true
+		}
+	}
+	return false
+}
+
+func mysqlStatementReturnsRows(statement string) bool {
+	words := sqlLeadingWords(statement, 1)
+	if len(words) == 0 {
+		return false
+	}
+	switch words[0] {
+	case "select", "show", "describe", "desc", "explain", "with", "table", "values", "call", "handler":
+		return true
+	default:
+		return false
+	}
+}
+
+func sqlLeadingWords(sqlText string, limit int) []string {
+	text := strings.TrimSpace(sqlText)
+	for {
+		trimmed := strings.TrimSpace(text)
+		switch {
+		case strings.HasPrefix(trimmed, "--"):
+			if idx := strings.IndexByte(trimmed, '\n'); idx >= 0 {
+				text = trimmed[idx+1:]
+				continue
+			}
+			return nil
+		case strings.HasPrefix(trimmed, "#"):
+			if idx := strings.IndexByte(trimmed, '\n'); idx >= 0 {
+				text = trimmed[idx+1:]
+				continue
+			}
+			return nil
+		case strings.HasPrefix(trimmed, "/*"):
+			if idx := strings.Index(trimmed, "*/"); idx >= 0 {
+				text = trimmed[idx+2:]
+				continue
+			}
+			return nil
+		}
+		text = trimmed
+		break
+	}
+	words := make([]string, 0, limit)
+	for len(words) < limit {
+		text = strings.TrimLeft(text, " \t\r\n(")
+		if text == "" {
+			break
+		}
+		end := 0
+		for end < len(text) {
+			c := text[end]
+			if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' {
+				end++
+				continue
+			}
+			break
+		}
+		if end == 0 {
+			break
+		}
+		words = append(words, strings.ToLower(text[:end]))
+		text = text[end:]
+	}
+	return words
+}
+
+func driverNamedValues(args []any) []driver.NamedValue {
+	if len(args) == 0 {
+		return nil
+	}
+	out := make([]driver.NamedValue, len(args))
+	for i, arg := range args {
+		out[i] = driver.NamedValue{Ordinal: i + 1, Value: arg}
+	}
+	return out
+}
+
+// executeQuery executes one or more MySQL statements and preserves the
+// result-kind distinction of the reference mysql2 client: row-returning
+// statements produce arrays of row objects, while writes produce result
+// headers carrying insertId and affectedRows. Multi-statement batches produce
+// one result entry per statement.
+func executeQuery(ctx context.Context, db *sql.DB, query string, args []any) (any, error) {
+	statements := splitMySQLStatements(query)
+	if len(statements) == 0 {
+		return nil, fmt.Errorf("mysql: empty query")
+	}
+	needed := 0
+	for _, statement := range statements {
+		needed += statement.placeholders
+	}
+	if needed != len(args) {
+		return nil, fmt.Errorf("mysql: query uses %d positional parameters but payload supplied %d", needed, len(args))
+	}
+
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = conn.Close() }()
+
+	var result any
+	err = conn.Raw(func(raw any) error {
+		results := make([]any, 0, len(statements))
+		offset := 0
+		for _, statement := range statements {
+			end := offset + statement.placeholders
+			statementResult, err := executeMySQLStatement(ctx, raw, statement, args[offset:end])
+			if err != nil {
+				return err
+			}
+			results = append(results, statementResult)
+			offset = end
+		}
+		if len(results) == 1 {
+			result = results[0]
+		} else {
+			result = results
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+func executeMySQLStatement(ctx context.Context, raw any, statement mysqlStatement, args []any) (any, error) {
+	namedArgs := driverNamedValues(args)
+	if statement.returnsRows {
+		queryer, ok := raw.(driver.QueryerContext)
+		if !ok {
+			return nil, fmt.Errorf("mysql: driver connection does not support queries")
+		}
+		rows, err := queryer.QueryContext(ctx, statement.text, namedArgs)
+		if err != nil {
+			return nil, err
+		}
+		result, readErr := readDriverRows(rows)
+		closeErr := rows.Close()
+		if readErr != nil {
+			return nil, readErr
+		}
+		if closeErr != nil {
+			return nil, closeErr
+		}
+		return result, nil
+	}
+
+	execer, ok := raw.(driver.ExecerContext)
+	if !ok {
+		return nil, fmt.Errorf("mysql: driver connection does not support statements")
+	}
+	res, err := execer.ExecContext(ctx, statement.text, namedArgs)
+	if err != nil {
+		return nil, err
+	}
+	return mysqlResultHeader(res)
+}
+
+func mysqlResultHeader(res driver.Result) (map[string]any, error) {
+	affected, err := res.RowsAffected()
+	if err != nil {
+		return nil, err
+	}
+	insertID, err := res.LastInsertId()
+	if err != nil {
+		insertID = 0
+	}
+	return map[string]any{
+		"affectedRows": affected,
+		"insertId":     insertID,
+	}, nil
+}
+
+func readDriverRows(rows driver.Rows) (any, error) {
+	sets := make([]any, 0, 1)
+	for {
+		set, err := readCurrentResultSet(rows)
+		if err != nil {
+			return nil, err
+		}
+		sets = append(sets, set)
+		next, ok := rows.(driver.RowsNextResultSet)
+		if !ok || !next.HasNextResultSet() {
+			break
+		}
+		if err := next.NextResultSet(); err != nil {
+			if err == io.EOF {
+				break
+			}
+			return nil, err
+		}
+	}
+	if len(sets) == 1 {
+		return sets[0], nil
+	}
+	return sets, nil
+}
+
+func readCurrentResultSet(rows driver.Rows) ([]map[string]any, error) {
+	cols := rows.Columns()
+	// Node-RED parity: mysql2 yields a non-nil array for an empty result set.
+	out := make([]map[string]any, 0)
+	dest := make([]driver.Value, len(cols))
+	for {
+		if err := rows.Next(dest); err != nil {
+			if err == io.EOF {
+				return out, nil
+			}
 			return nil, err
 		}
 		row := make(map[string]any, len(cols))
 		for i, c := range cols {
-			row[c] = normalizeValue(vals[i])
+			row[c] = normalizeValue(dest[i])
 		}
 		out = append(out, row)
 	}
-	return out, rows.Err()
 }
 
 // normalizeValue decodes driver values the way mysql2 does with

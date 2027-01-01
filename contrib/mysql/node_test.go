@@ -1,6 +1,10 @@
 package mysql
 
 import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -174,5 +178,174 @@ func TestEscapeValue(t *testing.T) {
 func TestStringOfNumbers(t *testing.T) {
 	if stringOf("3306") != "3306" || stringOf(float64(3306)) != "3306" {
 		t.Fatal("stringOf should accept strings and numbers")
+	}
+}
+
+type fakeMySQLConnector struct {
+	conn *fakeMySQLConn
+}
+
+func (c *fakeMySQLConnector) Connect(context.Context) (driver.Conn, error) { return c.conn, nil }
+func (c *fakeMySQLConnector) Driver() driver.Driver                        { return fakeMySQLDriver{} }
+
+type fakeMySQLDriver struct{}
+
+func (fakeMySQLDriver) Open(string) (driver.Conn, error) { return nil, io.EOF }
+
+type fakeMySQLResult struct {
+	insertID int64
+	affected int64
+}
+
+func (r fakeMySQLResult) LastInsertId() (int64, error) { return r.insertID, nil }
+func (r fakeMySQLResult) RowsAffected() (int64, error) { return r.affected, nil }
+
+type fakeMySQLRows struct {
+	cols     []string
+	values   [][]driver.Value
+	index    int
+	closeErr error
+}
+
+func (r *fakeMySQLRows) Columns() []string { return r.cols }
+func (r *fakeMySQLRows) Close() error      { return r.closeErr }
+func (r *fakeMySQLRows) Next(dest []driver.Value) error {
+	if r.index >= len(r.values) {
+		return io.EOF
+	}
+	copy(dest, r.values[r.index])
+	r.index++
+	return nil
+}
+
+type fakeMySQLConn struct {
+	execs       []string
+	execArgs    [][]driver.NamedValue
+	queries     []string
+	queryArgs   [][]driver.NamedValue
+	execResults []driver.Result
+	queryRows   []driver.Rows
+}
+
+func (c *fakeMySQLConn) Prepare(string) (driver.Stmt, error) { return nil, io.EOF }
+func (c *fakeMySQLConn) Close() error                        { return nil }
+func (c *fakeMySQLConn) Begin() (driver.Tx, error)           { return nil, io.EOF }
+func (c *fakeMySQLConn) ExecContext(_ context.Context, query string, args []driver.NamedValue) (driver.Result, error) {
+	c.execs = append(c.execs, query)
+	c.execArgs = append(c.execArgs, append([]driver.NamedValue(nil), args...))
+	if len(c.execResults) == 0 {
+		return fakeMySQLResult{}, nil
+	}
+	res := c.execResults[0]
+	c.execResults = c.execResults[1:]
+	return res, nil
+}
+func (c *fakeMySQLConn) QueryContext(_ context.Context, query string, args []driver.NamedValue) (driver.Rows, error) {
+	c.queries = append(c.queries, query)
+	c.queryArgs = append(c.queryArgs, append([]driver.NamedValue(nil), args...))
+	if len(c.queryRows) == 0 {
+		return &fakeMySQLRows{}, nil
+	}
+	rows := c.queryRows[0]
+	c.queryRows = c.queryRows[1:]
+	return rows, nil
+}
+
+func fakeMySQLDB(conn *fakeMySQLConn) *sql.DB {
+	return sql.OpenDB(&fakeMySQLConnector{conn: conn})
+}
+
+func TestExecuteQueryInsertReturnsResultHeader(t *testing.T) {
+	conn := &fakeMySQLConn{execResults: []driver.Result{fakeMySQLResult{insertID: 42, affected: 1}}}
+	result, err := executeQuery(context.Background(), fakeMySQLDB(conn), "INSERT INTO orders(name) VALUES (?)", []any{"first"})
+	if err != nil {
+		t.Fatalf("executeQuery: %v", err)
+	}
+	header, ok := result.(map[string]any)
+	if !ok {
+		t.Fatalf("insert result type = %T (%+v), want header", result, result)
+	}
+	if header["insertId"] != int64(42) || header["affectedRows"] != int64(1) {
+		t.Fatalf("header = %+v", header)
+	}
+	if len(conn.execs) != 1 || len(conn.queries) != 0 {
+		t.Fatalf("execs=%v queries=%v", conn.execs, conn.queries)
+	}
+}
+
+func TestExecuteQuerySelectReturnsRows(t *testing.T) {
+	conn := &fakeMySQLConn{queryRows: []driver.Rows{&fakeMySQLRows{
+		cols:   []string{"id", "name"},
+		values: [][]driver.Value{{int64(7), []byte("Ada")}},
+	}}}
+	result, err := executeQuery(context.Background(), fakeMySQLDB(conn), "SELECT id, name FROM users WHERE id=?", []any{7})
+	if err != nil {
+		t.Fatalf("executeQuery: %v", err)
+	}
+	rows, ok := result.([]map[string]any)
+	if !ok || len(rows) != 1 || rows[0]["id"] != int64(7) || rows[0]["name"] != "Ada" {
+		t.Fatalf("rows = %#v", result)
+	}
+}
+
+func TestExecuteQueryMultiStatementResultsAndArgs(t *testing.T) {
+	conn := &fakeMySQLConn{
+		execResults: []driver.Result{fakeMySQLResult{insertID: 42, affected: 1}},
+		queryRows: []driver.Rows{&fakeMySQLRows{
+			cols:   []string{"id"},
+			values: [][]driver.Value{{int64(42)}},
+		}},
+	}
+	result, err := executeQuery(context.Background(), fakeMySQLDB(conn),
+		"INSERT INTO orders(name) VALUES (?); SELECT id FROM orders WHERE id = ?",
+		[]any{"first", 42})
+	if err != nil {
+		t.Fatalf("executeQuery: %v", err)
+	}
+	results, ok := result.([]any)
+	if !ok || len(results) != 2 {
+		t.Fatalf("multi result = %#v", result)
+	}
+	header, _ := results[0].(map[string]any)
+	if header["insertId"] != int64(42) {
+		t.Fatalf("insert header = %#v", results[0])
+	}
+	rows, _ := results[1].([]map[string]any)
+	if len(rows) != 1 || rows[0]["id"] != int64(42) {
+		t.Fatalf("select rows = %#v", results[1])
+	}
+	if len(conn.execArgs) != 1 || len(conn.execArgs[0]) != 1 || conn.execArgs[0][0].Value != "first" {
+		t.Fatalf("exec args = %#v", conn.execArgs)
+	}
+	if len(conn.queryArgs) != 1 || len(conn.queryArgs[0]) != 1 || conn.queryArgs[0][0].Value != 42 {
+		t.Fatalf("query args = %#v", conn.queryArgs)
+	}
+}
+
+func TestExecuteQueryPropagatesRowsCloseError(t *testing.T) {
+	conn := &fakeMySQLConn{queryRows: []driver.Rows{&fakeMySQLRows{
+		cols:     []string{"id"},
+		closeErr: io.ErrUnexpectedEOF,
+	}}}
+	if _, err := executeQuery(context.Background(), fakeMySQLDB(conn), "SELECT id FROM users", nil); err == nil {
+		t.Fatal("rows close error should propagate")
+	}
+}
+
+func TestSplitMySQLStatementsIgnoresQuotedSemicolonsAndPlaceholders(t *testing.T) {
+	statements := splitMySQLStatements("SELECT '?;'; -- ?;\nUPDATE t SET note='x;y' WHERE id=?")
+	if len(statements) != 2 {
+		t.Fatalf("statements = %#v", statements)
+	}
+	if statements[0].placeholders != 0 || statements[1].placeholders != 1 {
+		t.Fatalf("placeholders = %#v", statements)
+	}
+}
+
+func TestSplitMySQLStatementsKeepsProgramDefinitionWhole(t *testing.T) {
+	query := "CREATE PROCEDURE p() BEGIN SELECT 1; SELECT 2; END"
+	statements := splitMySQLStatements(query)
+	if len(statements) != 1 || statements[0].text != query {
+		t.Fatalf("statements = %#v", statements)
 	}
 }
