@@ -603,10 +603,11 @@ func splitMySQLStatements(query string) []mysqlStatement {
 		}
 		if c == ';' {
 			text := strings.TrimSpace(b.String())
-			// Once a CREATE PROCEDURE/FUNCTION/TRIGGER/EVENT statement has
-			// started, semicolons belong to its compound body. Keep the rest of
-			// the batch together rather than executing a truncated definition.
-			if isMySQLProgramDefinition(text) {
+			// Semicolons inside a CREATE PROCEDURE/FUNCTION/TRIGGER/EVENT
+			// compound body belong to the definition. Once the outermost BEGIN
+			// block closes, the semicolon terminates the CREATE statement and
+			// later batch statements must be split normally again.
+			if isMySQLProgramDefinition(text) && !mysqlProgramDefinitionComplete(text) {
 				b.WriteByte(c)
 				continue
 			}
@@ -640,6 +641,45 @@ func isMySQLProgramDefinition(query string) bool {
 	return false
 }
 
+func mysqlProgramDefinitionComplete(statement string) bool {
+	words := sqlWords(statement, false)
+	depth := 0
+	caseDepth := 0
+	beginSeen := false
+	for i, word := range words {
+		switch word {
+		case "begin":
+			beginSeen = true
+			depth++
+		case "case":
+			caseDepth++
+		case "end":
+			if !beginSeen {
+				continue
+			}
+			if i+1 < len(words) {
+				switch words[i+1] {
+				case "case":
+					if caseDepth > 0 {
+						caseDepth--
+					}
+					continue
+				case "if", "loop", "while", "repeat":
+					continue
+				}
+			}
+			if caseDepth > 0 {
+				caseDepth--
+				continue
+			}
+			if depth > 0 {
+				depth--
+			}
+		}
+	}
+	return !beginSeen || depth == 0
+}
+
 func mysqlStatementReturnsRows(statement string) bool {
 	words := sqlLeadingWords(statement, 1)
 	if len(words) == 0 {
@@ -650,7 +690,7 @@ func mysqlStatementReturnsRows(statement string) bool {
 		"check", "analyze", "optimize", "repair":
 		return true
 	case "insert", "replace", "update", "delete":
-		return sqlHasDepthZeroWord(statement, "returning")
+		return sqlHasDepthZeroClause(statement, "returning")
 	case "with":
 		return withStatementReturnsRows(statement)
 	default:
@@ -664,17 +704,27 @@ func withStatementReturnsRows(statement string) bool {
 		case "select", "table", "values":
 			return true
 		case "insert", "replace", "update", "delete":
-			return sqlHasDepthZeroWord(statement, "returning")
+			return sqlHasDepthZeroClause(statement, "returning")
 		}
 	}
 	return false
 }
 
-func sqlHasDepthZeroWord(statement, want string) bool {
-	for _, word := range sqlDepthZeroWords(statement) {
-		if word == want {
-			return true
+func sqlHasDepthZeroClause(statement, want string) bool {
+	words := sqlDepthZeroWords(statement)
+	for i, word := range words {
+		if word != want {
+			continue
 		}
+		// In INSERT INTO returning / DELETE FROM returning / UPDATE returning,
+		// the word is the target identifier, not a RETURNING clause.
+		if i > 0 {
+			switch words[i-1] {
+			case "into", "from", "update":
+				continue
+			}
+		}
+		return true
 	}
 	return false
 }
@@ -684,6 +734,10 @@ func sqlHasDepthZeroWord(statement, want string) bool {
 // not a SQL parser; it only supports the statement-kind distinctions needed
 // for mysql2 result compatibility.
 func sqlDepthZeroWords(statement string) []string {
+	return sqlWords(statement, true)
+}
+
+func sqlWords(statement string, depthZeroOnly bool) []string {
 	var out []string
 	state := byte(0) // 0 normal, '\'', '"', '`', line comment 'l', block comment 'b'
 	depth := 0
@@ -752,7 +806,7 @@ func sqlDepthZeroWords(statement string) []string {
 			}
 			continue
 		}
-		if depth != 0 || !isIdentStart(c) {
+		if (depthZeroOnly && depth != 0) || !isIdentStart(c) {
 			continue
 		}
 		end := i + 1

@@ -415,6 +415,31 @@ func TestMySQLStatementReturnsRowsCompatibilityEdges(t *testing.T) {
 	}
 }
 
+func TestSplitMySQLStatementsSplitsAfterProgramBodyEnd(t *testing.T) {
+	parts := splitMySQLStatements("INSERT INTO t VALUES (1); CREATE PROCEDURE p() BEGIN SELECT CASE WHEN 1 THEN 1 ELSE 2 END; SELECT 2; END; SELECT 3")
+	if len(parts) != 3 {
+		t.Fatalf("got %d statements: %#v", len(parts), parts)
+	}
+	if !strings.Contains(parts[1].text, "SELECT 2") {
+		t.Fatalf("procedure body truncated: %#v", parts[1].text)
+	}
+	if parts[2].text != "SELECT 3" || !parts[2].returnsRows {
+		t.Fatalf("following statement not preserved: %#v", parts[2])
+	}
+}
+
+func TestMySQLStatementReturnsRowsReturningIdentifier(t *testing.T) {
+	for _, statement := range []string{
+		"INSERT INTO returning VALUES (1)",
+		"UPDATE returning SET value = 1",
+		"DELETE FROM returning WHERE id = 1",
+	} {
+		if mysqlStatementReturnsRows(statement) {
+			t.Fatalf("identifier treated as RETURNING clause: %s", statement)
+		}
+	}
+}
+
 func TestBuildConnectionSpecLegacyCharsetDisablesInterpolation(t *testing.T) {
 	spec, err := buildConnectionSpec(map[string]any{"host": "h", "db": "d", "charset": "gbk"})
 	if err != nil {
