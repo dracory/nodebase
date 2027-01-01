@@ -202,6 +202,7 @@ func (r fakeMySQLResult) RowsAffected() (int64, error) { return r.affected, nil 
 
 type fakeMySQLRows struct {
 	cols     []string
+	types    []string
 	values   [][]driver.Value
 	index    int
 	closeErr error
@@ -209,6 +210,12 @@ type fakeMySQLRows struct {
 
 func (r *fakeMySQLRows) Columns() []string { return r.cols }
 func (r *fakeMySQLRows) Close() error      { return r.closeErr }
+func (r *fakeMySQLRows) ColumnTypeDatabaseTypeName(i int) string {
+	if i < len(r.types) {
+		return r.types[i]
+	}
+	return ""
+}
 func (r *fakeMySQLRows) Next(dest []driver.Value) error {
 	if r.index >= len(r.values) {
 		return io.EOF
@@ -319,6 +326,39 @@ func TestExecuteQueryMultiStatementResultsAndArgs(t *testing.T) {
 	}
 	if len(conn.queryArgs) != 1 || len(conn.queryArgs[0]) != 1 || conn.queryArgs[0][0].Value != int64(42) {
 		t.Fatalf("query args = %#v", conn.queryArgs)
+	}
+}
+
+func TestExecuteQueryIgnoresSurplusPositionalPayload(t *testing.T) {
+	conn := &fakeMySQLConn{execResults: []driver.Result{fakeMySQLResult{insertID: 42, affected: 1}}}
+	_, err := executeQuery(context.Background(), fakeMySQLDB(conn),
+		"INSERT INTO orders(name) VALUES ('first')",
+		[]any{"first", "unused"})
+	if err != nil {
+		t.Fatalf("executeQuery should ignore surplus mysql2 payload values: %v", err)
+	}
+	if len(conn.execArgs) != 1 || len(conn.execArgs[0]) != 0 {
+		t.Fatalf("exec args = %#v", conn.execArgs)
+	}
+}
+
+func TestExecuteQueryDecodesJSONColumns(t *testing.T) {
+	conn := &fakeMySQLConn{queryRows: []driver.Rows{&fakeMySQLRows{
+		cols:   []string{"doc", "price"},
+		types:  []string{"JSON", "DECIMAL"},
+		values: [][]driver.Value{{[]byte(`{"enabled":true,"count":2}`), []byte("12.30")}},
+	}}}
+	result, err := executeQuery(context.Background(), fakeMySQLDB(conn), "SELECT doc, price FROM orders", nil)
+	if err != nil {
+		t.Fatalf("executeQuery: %v", err)
+	}
+	rows := result.([]map[string]any)
+	doc, ok := rows[0]["doc"].(map[string]any)
+	if !ok || doc["enabled"] != true || doc["count"] != float64(2) {
+		t.Fatalf("json value = %#v", rows[0]["doc"])
+	}
+	if rows[0]["price"] != "12.30" {
+		t.Fatalf("decimal must stay a string for mysql2 parity, got %#v", rows[0]["price"])
 	}
 }
 

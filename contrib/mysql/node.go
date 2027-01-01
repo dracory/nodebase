@@ -847,9 +847,13 @@ func executeQuery(ctx context.Context, db *sql.DB, query string, args []any) (an
 	for _, statement := range statements {
 		needed += statement.placeholders
 	}
-	if needed != len(args) {
+	if len(args) < needed {
 		return nil, fmt.Errorf("mysql: query uses %d positional parameters but payload supplied %d", needed, len(args))
 	}
+	// mysql2's query formatting ignores surplus payload values. This matters
+	// for migrated sqlstring-format flows: they leave the original array on
+	// msg.payload even after every placeholder was already filled in topic.
+	args = args[:needed]
 
 	conn, err := db.Conn(ctx)
 	if err != nil {
@@ -961,6 +965,12 @@ func readDriverRows(rows driver.Rows) (any, error) {
 
 func readCurrentResultSet(rows driver.Rows) ([]map[string]any, error) {
 	cols := rows.Columns()
+	columnTypes := make([]string, len(cols))
+	if typer, ok := rows.(driver.RowsColumnTypeDatabaseTypeName); ok {
+		for i := range cols {
+			columnTypes[i] = typer.ColumnTypeDatabaseTypeName(i)
+		}
+	}
 	// Node-RED parity: mysql2 yields a non-nil array for an empty result set.
 	out := make([]map[string]any, 0)
 	dest := make([]driver.Value, len(cols))
@@ -973,19 +983,34 @@ func readCurrentResultSet(rows driver.Rows) ([]map[string]any, error) {
 		}
 		row := make(map[string]any, len(cols))
 		for i, c := range cols {
-			row[c] = normalizeValue(dest[i])
+			row[c] = normalizeValue(dest[i], columnTypes[i])
 		}
 		out = append(out, row)
 	}
 }
 
 // normalizeValue decodes driver values the way mysql2 does with
-// jsonStrings:false: []byte text becomes string; everything else
-// passes through.
-func normalizeValue(v any) any {
+// jsonStrings:false: []byte text becomes string, JSON columns become decoded
+// objects, and DECIMAL stays a string to avoid binary-float precision loss.
+func normalizeValue(v any, databaseType string) any {
 	switch t := v.(type) {
 	case []byte:
-		return string(t)
+		text := string(t)
+		if strings.EqualFold(databaseType, "json") {
+			var decoded any
+			if err := json.Unmarshal(t, &decoded); err == nil {
+				return decoded
+			}
+		}
+		return text
+	case string:
+		if strings.EqualFold(databaseType, "json") {
+			var decoded any
+			if err := json.Unmarshal([]byte(t), &decoded); err == nil {
+				return decoded
+			}
+		}
+		return t
 	case time.Time:
 		return t.Format("2006-01-02 15:04:05")
 	default:
