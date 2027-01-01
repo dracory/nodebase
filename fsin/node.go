@@ -323,6 +323,11 @@ func (n *FsInNode) emitFile(fullPath string, e nodebase.FsEntry) {
 	if err := n.host.Emit(n.workflowID, n.GetID(), payload, nil); err != nil {
 		n.host.EmitEvent(n.workflowID, n.GetID(), "fsIn", "warn",
 			fmt.Sprintf("fsIn emit of %q failed: %v", fullPath, err))
+		// Emit admission is transient engine backpressure. Keep the file
+		// unseen so the next poll retries instead of dropping the record.
+		n.mu.Lock()
+		delete(n.seen, e.Name)
+		n.mu.Unlock()
 		return
 	}
 	if n.config.Delete {

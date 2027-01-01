@@ -45,12 +45,15 @@ func (h *fakeHost) LookupNode(wf, nodeID string) (nodestore.NodeInterface, bool)
 	n, ok := h.nodes[nodeID]
 	return n, ok
 }
-func (h *fakeHost) RunningFlow(wf string) (nodestore.WorkflowInterface, bool) { return nil, false }
-func (h *fakeHost) RunContext(wf string) context.Context                      { return context.Background() }
+func (h *fakeHost) RunningFlow(wf string) (nodestore.WorkflowInterface, bool) {
+	return nodestore.NewWorkflow("wf").SetID(wf), true
+}
+func (h *fakeHost) RunContext(wf string) context.Context { return context.Background() }
 func (h *fakeHost) GetOrCreateNodeState(wf, nodeID string, f func() interface{}) interface{} {
 	return f()
 }
 func (h *fakeHost) ExecuteDownstream(ctx context.Context, wf, from string, w nodestore.WorkflowInterface, p nodestore.MessageInterface, ports []string) {
+	h.emitted[from] = p
 }
 func (h *fakeHost) NodeEnv(wf, nodeID, name string) (interface{}, bool) { return nil, false }
 func (h *fakeHost) ResolvedContextStore() nodebase.ContextStore         { return nil }

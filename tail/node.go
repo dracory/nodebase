@@ -195,32 +195,41 @@ func (n *TailNode) drain(path string, st *tailState) {
 	if read == 0 {
 		return
 	}
-	st.offset += int64(read)
+	nextOffset := st.offset + int64(read)
 	data := buf[:read]
 
 	if n.config.Filetype == "binary" {
-		n.emitData(data, path)
+		if err := n.emitData(data, path); err == nil {
+			st.offset = nextOffset
+		}
 		return
 	}
 	sep := nodebase.UnescapeTCP(n.config.Split)
 	if sep == "" {
 		sep = "\n"
 	}
-	joined := append(st.pending, data...)
+	joined := append(append([]byte(nil), st.pending...), data...)
 	parts := strings.Split(string(joined), sep)
-	st.pending = []byte(parts[len(parts)-1])
+	nextPending := []byte(parts[len(parts)-1])
 	for _, line := range parts[:len(parts)-1] {
-		n.emitData(strings.TrimSuffix(line, "\r"), path)
+		if err := n.emitData(strings.TrimSuffix(line, "\r"), path); err != nil {
+			// Keep both the byte offset and partial-line state unchanged so
+			// rejected records are retried on the next poll. Records already
+			// accepted in this batch can repeat; that is preferable to loss.
+			return
+		}
 	}
+	st.offset = nextOffset
+	st.pending = nextPending
 }
 
 // emitData pushes one appended record downstream (line string or
 // []byte chunk) with the filename in metadata.
-func (n *TailNode) emitData(data interface{}, path string) {
+func (n *TailNode) emitData(data interface{}, path string) error {
 	payload := nodestore.NewMessage().SetPayload(data).SetMetadata(map[string]interface{}{
 		"filename": path,
 	}).SetTimestamp(time.Now())
-	_ = n.host.Emit(n.workflowID, n.GetID(), payload, nil)
+	return n.host.Emit(n.workflowID, n.GetID(), payload, nil)
 }
 
 // Stop halts the polling goroutine (idempotent).

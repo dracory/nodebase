@@ -7,6 +7,7 @@ package fsin
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -23,6 +24,7 @@ import (
 type fakeHost struct {
 	mu       sync.Mutex // guards emitted/events — the poll loop emits from a goroutine
 	emitted  []nodestore.MessageInterface
+	emitErr  error
 	events   []string
 	fileMode nodebase.FileAccessMode
 	fileRoot string
@@ -31,8 +33,17 @@ type fakeHost struct {
 func (h *fakeHost) Emit(wf, nodeID string, p nodestore.MessageInterface, ports []string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.emitErr != nil {
+		return h.emitErr
+	}
 	h.emitted = append(h.emitted, p)
 	return nil
+}
+
+func (h *fakeHost) setEmitErr(err error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.emitErr = err
 }
 func (h *fakeHost) EmitEvent(wf, nodeID, name, level, message string) {
 	h.mu.Lock()
@@ -111,6 +122,27 @@ func TestFsInPoll(t *testing.T) {
 	}
 	if m.GetMetadata()["filename"] == nil || m.GetMetadata()["filesize"] != int64(6) {
 		t.Fatalf("metadata wrong: %v", m.GetMetadata())
+	}
+}
+
+func TestFsInRetriesAfterEmitRejection(t *testing.T) {
+	dir := t.TempDir()
+	_ = os.WriteFile(filepath.Join(dir, "retry.txt"), []byte("data"), 0644)
+	host := &fakeHost{}
+	n := newNode(&FsInConfig{Location: dir, Interval: 0.02}, host)
+	defer func() { _ = n.Stop() }()
+	host.setEmitErr(errors.New("backpressure"))
+	if _, err := n.Execute(context.Background(), nodestore.NewMessage()); err != nil {
+		t.Fatalf("execute failed: %v", err)
+	}
+	time.Sleep(70 * time.Millisecond)
+	if len(host.emittedMsgs()) != 0 {
+		t.Fatal("rejected emission should not be recorded")
+	}
+	host.setEmitErr(nil)
+	waitFor(t, func() bool { return len(host.emittedMsgs()) == 1 }, "retried file emission")
+	if host.emittedMsgs()[0].GetPayload() != "data" {
+		t.Fatalf("retried payload wrong: %v", host.emittedMsgs()[0].GetPayload())
 	}
 }
 

@@ -122,11 +122,15 @@ func (n *LinkOutNode) Execute(ctx context.Context, input nodestore.MessageInterf
 		// request instead of the fresh fire-and-forget msgId that
 		// Emit would otherwise stamp (and immediately discard).
 		push.GetMetadata()["preserveMsgId"] = true
-		// emit seeds the edges FROM the linkIn node, so the pushed
-		// clone travels through the link in's downstream wiring
-		if err := n.host.Emit(n.workflowID, target, push, nil); err != nil {
-			return nil, fmt.Errorf("linkOut: cannot reach link %q: %w", target, err)
+		// Seed the edges FROM the linkIn inside the already admitted
+		// traversal. A fresh Emit would compete for another inflight slot
+		// while this traversal still holds its own, so a one-slot engine
+		// could never forward across a link.
+		workflow, ok := n.host.RunningFlow(n.workflowID)
+		if !ok || workflow == nil {
+			return nil, fmt.Errorf("linkOut: workflow %q is not running", n.workflowID)
 		}
+		n.host.ExecuteDownstream(ctx, n.workflowID, target, workflow, push, nil)
 	}
 
 	// mode "link": the message also continues downstream normally
