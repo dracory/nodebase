@@ -56,7 +56,14 @@ func (h *fakeHost) SharedHTTPRouter() nodebase.HTTPRouter               { return
 func (h *fakeHost) HTTPAuthFunc() func(r *http.Request) (string, bool)  { return h.authFunc }
 func (h *fakeHost) QueueService() nodebase.QueueService                 { return nil }
 
-func newNode(cfg *SubmitConfig, host *fakeHost) *SubmitNode {
+type challengeHost struct {
+	*fakeHost
+	allow bool
+}
+
+func (h *challengeHost) HTTPAuthChallengeAllowed(*http.Request) bool { return h.allow }
+
+func newNode(cfg *SubmitConfig, host nodebase.NodeHost) *SubmitNode {
 	return NewSubmitNode(nodestore.NewNode("s1", "submitIn").SetWorkflowID("wf"), cfg, host)
 }
 
@@ -157,6 +164,32 @@ func TestSubmitAdminAuth(t *testing.T) {
 	sub := host.injected[0].GetMetadata()["submit"].(map[string]interface{})
 	if sub["submittedBy"] != "admin-user" {
 		t.Fatalf("submittedBy wrong: %v", sub)
+	}
+}
+
+func TestSubmitAdminAuthChallengePolicy(t *testing.T) {
+	rejectAuth := func(*http.Request) (string, bool) { return "", false }
+	for _, tt := range []struct {
+		name          string
+		host          nodebase.NodeHost
+		wantStatus    int
+		wantChallenge bool
+	}{
+		{name: "host without policy keeps challenge", host: &fakeHost{authFunc: rejectAuth}, wantStatus: http.StatusUnauthorized, wantChallenge: true},
+		{name: "policy allows challenge", host: &challengeHost{fakeHost: &fakeHost{authFunc: rejectAuth}, allow: true}, wantStatus: http.StatusUnauthorized, wantChallenge: true},
+		{name: "policy suppresses challenge", host: &challengeHost{fakeHost: &fakeHost{authFunc: rejectAuth}, allow: false}, wantStatus: http.StatusForbidden, wantChallenge: false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			n := newNode(&SubmitConfig{Path: "/up", Auth: "admin"}, tt.host)
+			rec := httptest.NewRecorder()
+			n.handleRequest(rec, httptest.NewRequest(http.MethodPost, "/up", bytes.NewReader([]byte("x"))))
+			if rec.Code != tt.wantStatus {
+				t.Fatalf("rejected auth status = %d, want %d", rec.Code, tt.wantStatus)
+			}
+			if got := rec.Header().Get("WWW-Authenticate") != ""; got != tt.wantChallenge {
+				t.Fatalf("challenge present = %v, want %v", got, tt.wantChallenge)
+			}
+		})
 	}
 }
 

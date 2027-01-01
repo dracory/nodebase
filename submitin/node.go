@@ -229,6 +229,18 @@ func (n *SubmitNode) mountShared(pattern string, params []string) (nodestore.Mes
 	return nodestore.NewMessage().SetPayload(map[string]interface{}{"status": "listening", "listener": "main"}).SetTimestamp(time.Now()), nil
 }
 
+// httpAuthChallengeAllowed preserves the historical Basic challenge unless
+// the host implements the optional policy seam.
+func httpAuthChallengeAllowed(host nodebase.NodeHost, r *http.Request) bool {
+	if host == nil {
+		return true
+	}
+	if policy, ok := host.(interface{ HTTPAuthChallengeAllowed(*http.Request) bool }); ok {
+		return policy.HTTPAuthChallengeAllowed(r)
+	}
+	return true
+}
+
 // maxSizeBytes returns the configured upload cap (default applied).
 func (n *SubmitNode) maxSizeBytes() int64 {
 	if n.config.MaxSize > 0 {
@@ -255,6 +267,10 @@ func (n *SubmitNode) handleRequest(w http.ResponseWriter, r *http.Request) {
 		}
 		user, ok := n.host.HTTPAuthFunc()(r)
 		if !ok {
+			if !httpAuthChallengeAllowed(n.host, r) {
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
+			}
 			w.Header().Set("WWW-Authenticate", `Basic realm="nodebase"`)
 			http.Error(w, "authentication required", http.StatusUnauthorized)
 			return
