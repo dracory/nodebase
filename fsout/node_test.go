@@ -137,6 +137,56 @@ func TestFsOutConfinedRejectsSymlinkEscape(t *testing.T) {
 	}
 }
 
+func TestFsOutConfinedOverwriteReplacesSymlinkNotTarget(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlink creation requires platform privileges")
+	}
+	root := t.TempDir()
+	target := filepath.Join(root, "archive.txt")
+	if err := os.WriteFile(target, []byte("original"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "latest.txt")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	host := testhost.New(nodebase.FileAccessConfined, root)
+	n := NewFsOutNode(nodestore.NewNode("f1", "fsOut"), &FsOutConfig{Location: root, Filename: "latest.txt"}, host)
+	if _, err := n.Execute(context.Background(), nodestore.NewMessage().SetPayload("new")); err != nil {
+		t.Fatalf("execute failed: %v", err)
+	}
+	if b, _ := os.ReadFile(target); string(b) != "original" {
+		t.Fatalf("overwrite should preserve the symlink target: %q", b)
+	}
+	info, err := os.Lstat(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		t.Fatal("overwrite should replace the symlink entry itself")
+	}
+	if b, _ := os.ReadFile(link); string(b) != "new" {
+		t.Fatalf("replacement content wrong: %q", b)
+	}
+}
+
+func TestFsOutConfinedDeleteFirstLongName(t *testing.T) {
+	root := t.TempDir()
+	name := strings.Repeat("a", 240) + ".txt"
+	final := filepath.Join(root, name)
+	if err := os.WriteFile(final, []byte("old"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	host := testhost.New(nodebase.FileAccessConfined, root)
+	n := NewFsOutNode(nodestore.NewNode("f1", "fsOut"), &FsOutConfig{Location: root, Filename: name, OverwriteFile: "delete"}, host)
+	if _, err := n.Execute(context.Background(), nodestore.NewMessage().SetPayload("new")); err != nil {
+		t.Fatalf("delete-first long name failed: %v", err)
+	}
+	if b, _ := os.ReadFile(final); string(b) != "new" {
+		t.Fatalf("replacement content wrong: %q", b)
+	}
+}
+
 func TestFsOutValidate(t *testing.T) {
 	if err := newNode(&FsOutConfig{Location: "/tmp"}).Validate(); err != nil {
 		t.Fatalf("valid config rejected: %v", err)

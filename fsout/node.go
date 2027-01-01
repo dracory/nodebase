@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 )
 
 //go:embed editor.html
@@ -221,22 +222,28 @@ func (n *FsOutNode) Execute(ctx context.Context, input nodestore.MessageInterfac
 		if err != nil {
 			return nil, fmt.Errorf("fsOut: %w", err)
 		}
-		final = resolved
+		if n.config.OverwriteFile == "false" {
+			// Append follows an in-root symlink to its validated target.
+			// Overwrite/delete operate on the requested entry instead:
+			// rename/unlink must replace the symlink itself rather than
+			// destroy the target's contents.
+			final = resolved
+		}
 	}
 	if n.config.OverwriteFile == "false" {
 		if err := fsys.AppendFile(final, content); err != nil {
 			return nil, fmt.Errorf("fsOut append failed: %w", err)
 		}
 	} else {
-		if n.config.OverwriteFile == "delete" {
+		if n.config.OverwriteFile == "delete" && !(isLocal && mode == nodebase.FileAccessConfined) {
 			if err := fsys.Remove(final); err != nil {
 				return nil, fmt.Errorf("fsOut delete failed: %w", err)
 			}
 		}
 		if isLocal && mode == nodebase.FileAccessConfined {
-			// CreateTemp uses O_EXCL, so a pre-existing symlink at the
-			// temporary path cannot redirect the write outside the root.
-			if err := writeLocalAtomic(final, content); err != nil {
+			// The temporary file is opened O_EXCL, so a pre-existing
+			// symlink cannot redirect the write outside the root.
+			if err := writeLocalAtomic(final, content, n.config.OverwriteFile == "delete"); err != nil {
 				return nil, fmt.Errorf("fsOut write failed: %w", err)
 			}
 		} else {
@@ -259,12 +266,31 @@ func (n *FsOutNode) Execute(ctx context.Context, input nodestore.MessageInterfac
 	return nodestore.NewMessage().SetPayload(input.GetPayload()).SetMetadata(metadata).SetTimestamp(input.GetTimestamp()), nil
 }
 
-func writeLocalAtomic(final string, content []byte) error {
-	tmpFile, err := os.CreateTemp(filepath.Dir(final), "."+filepath.Base(final)+".tmp-")
-	if err != nil {
-		return err
+var localTempCounter atomic.Uint64
+
+// writeLocalAtomic stages the complete replacement before any requested
+// delete. The temporary component is short and opened O_EXCL with mode
+// 0644, so restrictive process umasks still apply and long output names
+// do not overflow the filesystem component limit.
+func writeLocalAtomic(final string, content []byte, deleteFirst bool) error {
+	dir := filepath.Dir(final)
+	var tmp string
+	var tmpFile *os.File
+	for range 100 {
+		tmp = filepath.Join(dir, "."+localTempName())
+		f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
+		if err != nil {
+			if os.IsExist(err) {
+				continue
+			}
+			return err
+		}
+		tmpFile = f
+		break
 	}
-	tmp := tmpFile.Name()
+	if tmpFile == nil {
+		return fmt.Errorf("cannot allocate temporary output file")
+	}
 	defer func() { _ = os.Remove(tmp) }()
 	if _, err := tmpFile.Write(content); err != nil {
 		_ = tmpFile.Close()
@@ -273,10 +299,16 @@ func writeLocalAtomic(final string, content []byte) error {
 	if err := tmpFile.Close(); err != nil {
 		return err
 	}
-	if err := os.Chmod(tmp, 0644); err != nil {
-		return err
+	if deleteFirst {
+		if err := os.Remove(final); err != nil && !os.IsNotExist(err) {
+			return err
+		}
 	}
 	return os.Rename(tmp, final)
+}
+
+func localTempName() string {
+	return fmt.Sprintf("tmp-%x-%x", os.Getpid(), localTempCounter.Add(1))
 }
 
 // baseName reduces a message-supplied filename to its last path
