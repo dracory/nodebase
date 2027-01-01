@@ -21,11 +21,12 @@ import (
 
 // fakeHost returns a scripted injection channel.
 type fakeHost struct {
-	injected     nodestore.MessageInterface
-	injectErr    error
-	responseCh   chan nodestore.MessageInterface
-	discarded    string
-	sharedRouter nodebase.HTTPRouter
+	injected        nodestore.MessageInterface
+	injectErr       error
+	responseCh      chan nodestore.MessageInterface
+	discarded       string
+	sharedRouter    nodebase.HTTPRouter
+	redactedCookies []string
 }
 
 func (h *fakeHost) Emit(wf, nodeID string, p nodestore.MessageInterface, ports []string) error {
@@ -59,6 +60,7 @@ func (h *fakeHost) ExecAllowed() bool                                   { return
 func (h *fakeHost) SharedHTTPRouter() nodebase.HTTPRouter               { return h.sharedRouter }
 func (h *fakeHost) HTTPAuthFunc() func(r *http.Request) (string, bool)  { return nil }
 func (h *fakeHost) QueueService() nodebase.QueueService                 { return nil }
+func (h *fakeHost) RedactedHTTPRequestCookieNames() []string            { return h.redactedCookies }
 
 func newNode(cfg *HTTPTriggerConfig, host *fakeHost) *HTTPTrigger {
 	return NewHTTPTrigger(nodestore.NewNode("h1", "httpTrigger").SetWorkflowID("wf"), cfg, host)
@@ -343,6 +345,66 @@ func TestTriggerReqMetadata(t *testing.T) {
 	}
 	if !reflect.DeepEqual(host.injected.GetPayload(), query) {
 		t.Fatalf("GET payload should be the query object: %#v", host.injected.GetPayload())
+	}
+}
+
+func TestTriggerRedactsConfiguredCookies(t *testing.T) {
+	host := &fakeHost{
+		responseCh:      make(chan nodestore.MessageInterface, 1),
+		redactedCookies: []string{"noderun_session_abc"},
+	}
+	n := newNode(&HTTPTriggerConfig{Method: http.MethodGet, Path: "/x"}, host)
+	host.responseCh <- nodestore.NewMessage().SetPayload("ok")
+
+	req := httptest.NewRequest(http.MethodGet, "/x", nil)
+	req.Header.Set("Cookie", "noderun_session_abc=admin-secret; sid=s3cret; noderun_session_abc_extra=kept")
+	rec := httptest.NewRecorder()
+	n.handleRequest(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status wrong: %d", rec.Code)
+	}
+	metadata := host.injected.GetMetadata()
+	reqMeta := metadata["req"].(map[string]interface{})
+	if got := reqMeta["headers"].(map[string]interface{})["cookie"]; got != "sid=s3cret; noderun_session_abc_extra=kept" {
+		t.Fatalf("flattened cookie header wrong: %#v", got)
+	}
+	cookies := reqMeta["cookies"].(map[string]string)
+	if _, leaked := cookies["noderun_session_abc"]; leaked {
+		t.Fatalf("redacted cookie leaked in req.cookies: %v", cookies)
+	}
+	if cookies["sid"] != "s3cret" || cookies["noderun_session_abc_extra"] != "kept" {
+		t.Fatalf("unrelated cookies not preserved: %v", cookies)
+	}
+	rawHeaders := metadata["headers"].(http.Header)
+	if got := rawHeaders.Get("Cookie"); got != "sid=s3cret; noderun_session_abc_extra=kept" {
+		t.Fatalf("raw cookie header wrong: %q", got)
+	}
+}
+
+func TestTriggerRedactingOnlyCookieOmitsCookieHeader(t *testing.T) {
+	host := &fakeHost{
+		responseCh:      make(chan nodestore.MessageInterface, 1),
+		redactedCookies: []string{"noderun_session_abc"},
+	}
+	n := newNode(&HTTPTriggerConfig{Method: http.MethodGet, Path: "/x"}, host)
+	host.responseCh <- nodestore.NewMessage().SetPayload("ok")
+
+	req := httptest.NewRequest(http.MethodGet, "/x", nil)
+	req.Header.Set("Cookie", "noderun_session_abc=admin-secret")
+	rec := httptest.NewRecorder()
+	n.handleRequest(rec, req)
+
+	metadata := host.injected.GetMetadata()
+	reqMeta := metadata["req"].(map[string]interface{})
+	if _, present := reqMeta["headers"].(map[string]interface{})["cookie"]; present {
+		t.Fatalf("cookie header should be omitted after redaction: %v", reqMeta["headers"])
+	}
+	if cookies := reqMeta["cookies"].(map[string]string); len(cookies) != 0 {
+		t.Fatalf("cookies should be empty after redaction: %v", cookies)
+	}
+	if got := metadata["headers"].(http.Header).Get("Cookie"); got != "" {
+		t.Fatalf("raw cookie header should be empty after redaction, got %q", got)
 	}
 }
 

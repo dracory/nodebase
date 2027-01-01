@@ -116,6 +116,11 @@ type NodeHost interface {
 	// method is absent, nodes preserve the historical behavior and emit the
 	// challenge. When the method returns false, authentication failures use
 	// 403 Forbidden rather than a challengeless 401.
+	//
+	// Hosts may additionally implement RedactedHTTPRequestCookieNames()
+	// []string (structural, outside this interface) to keep credential-bearing
+	// cookies out of workflow message metadata. HTTP-serving nodes redact
+	// exactly those cookie names while preserving other cookies.
 
 	// QueueService returns the host's staging-queue service backing
 	// the queue and checkpoint nodes. Nil means the host offers no
