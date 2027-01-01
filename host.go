@@ -112,7 +112,8 @@ type NodeHost interface {
 	// accepted only on TLS or trusted proxy hops: plaintext requests should
 	// fail without prompting a user to send reusable credentials. When the
 	// method is absent, nodes preserve the historical behavior and emit the
-	// challenge.
+	// challenge. When the method returns false, authentication failures use
+	// 403 Forbidden rather than a challengeless 401.
 
 	// QueueService returns the host's staging-queue service backing
 	// the queue and checkpoint nodes. Nil means the host offers no

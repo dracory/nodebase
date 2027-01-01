@@ -267,9 +267,11 @@ func (n *SubmitNode) handleRequest(w http.ResponseWriter, r *http.Request) {
 		}
 		user, ok := n.host.HTTPAuthFunc()(r)
 		if !ok {
-			if httpAuthChallengeAllowed(n.host, r) {
-				w.Header().Set("WWW-Authenticate", `Basic realm="nodebase"`)
+			if !httpAuthChallengeAllowed(n.host, r) {
+				http.Error(w, "forbidden", http.StatusForbidden)
+				return
 			}
+			w.Header().Set("WWW-Authenticate", `Basic realm="nodebase"`)
 			http.Error(w, "authentication required", http.StatusUnauthorized)
 			return
 		}

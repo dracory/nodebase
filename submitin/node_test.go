@@ -168,21 +168,23 @@ func TestSubmitAdminAuth(t *testing.T) {
 }
 
 func TestSubmitAdminAuthChallengePolicy(t *testing.T) {
+	rejectAuth := func(*http.Request) (string, bool) { return "", false }
 	for _, tt := range []struct {
 		name          string
 		host          nodebase.NodeHost
+		wantStatus    int
 		wantChallenge bool
 	}{
-		{name: "host without policy keeps challenge", host: &fakeHost{authFunc: func(*http.Request) (string, bool) { return "", false }}, wantChallenge: true},
-		{name: "policy allows challenge", host: &challengeHost{fakeHost: &fakeHost{authFunc: func(*http.Request) (string, bool) { return "", false }}, allow: true}, wantChallenge: true},
-		{name: "policy suppresses challenge", host: &challengeHost{fakeHost: &fakeHost{authFunc: func(*http.Request) (string, bool) { return "", false }}, allow: false}, wantChallenge: false},
+		{name: "host without policy keeps challenge", host: &fakeHost{authFunc: rejectAuth}, wantStatus: http.StatusUnauthorized, wantChallenge: true},
+		{name: "policy allows challenge", host: &challengeHost{fakeHost: &fakeHost{authFunc: rejectAuth}, allow: true}, wantStatus: http.StatusUnauthorized, wantChallenge: true},
+		{name: "policy suppresses challenge", host: &challengeHost{fakeHost: &fakeHost{authFunc: rejectAuth}, allow: false}, wantStatus: http.StatusForbidden, wantChallenge: false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			n := newNode(&SubmitConfig{Path: "/up", Auth: "admin"}, tt.host)
 			rec := httptest.NewRecorder()
 			n.handleRequest(rec, httptest.NewRequest(http.MethodPost, "/up", bytes.NewReader([]byte("x"))))
-			if rec.Code != http.StatusUnauthorized {
-				t.Fatalf("rejected auth should be 401: %d", rec.Code)
+			if rec.Code != tt.wantStatus {
+				t.Fatalf("rejected auth status = %d, want %d", rec.Code, tt.wantStatus)
 			}
 			if got := rec.Header().Get("WWW-Authenticate") != ""; got != tt.wantChallenge {
 				t.Fatalf("challenge present = %v, want %v", got, tt.wantChallenge)
