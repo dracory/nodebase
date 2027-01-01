@@ -6,7 +6,7 @@ require (
 	github.com/carlos7ags/folio v0.11.1
 	github.com/cbroglie/mustache v1.4.2
 	github.com/coder/websocket v1.8.17
-	github.com/dop251/goja v0.0.0-20261231123138-920737dd7ef2
+	github.com/dop251/goja v0.0.0-20270101154749-7afbd42b7bb6
 	github.com/dracory/llm v1.10.0
 	github.com/dracory/neat v0.71.0
 	github.com/dracory/nodestore v0.36.0
@@ -18,7 +18,7 @@ require (
 	github.com/kentonium3/rrule-go v1.15.0
 	github.com/ledongthuc/pdf v0.0.0-20261209143936-5d80f2d4399e
 	github.com/mmcdole/gofeed v1.7.0
-	github.com/mmcdole/goxpp/v2 v2.0.0
+	github.com/mmcdole/goxpp/v2 v2.1.0
 	github.com/pdfcpu/pdfcpu v0.16.4
 	github.com/pkg/sftp v1.13.13
 	github.com/spf13/cast v1.11.0
