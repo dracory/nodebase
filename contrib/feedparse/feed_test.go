@@ -665,3 +665,77 @@ func TestNodeExecutePassthrough(t *testing.T) {
 		t.Fatal("Execute should return the input message")
 	}
 }
+
+func TestParseFeedMediaRSSForeignLiteralMediaPrefixWithLegitimateMedia(t *testing.T) {
+	const mixed = `<rss version="2.0" xmlns:m="http://search.yahoo.com/mrss/"><channel>
+		<title>F</title><link>https://example.com/</link>
+		<item xmlns:media="https://publisher.example/custom"><title>E</title><link>https://example.com/e</link>
+			<media:content url="https://example.com/foreign-direct" type="video/mp4"/>
+			<m:content url="https://example.com/legitimate-direct" type="video/mp4"/>
+			<media:group><media:content url="https://example.com/foreign-group" type="video/mp4"/></media:group>
+			<m:group><m:content url="https://example.com/legitimate-group" type="video/mp4"/></m:group>
+		</item>
+	</channel></rss>`
+	feed, err := parseFeed([]byte(mixed))
+	if err != nil {
+		t.Fatalf("parseFeed: %v", err)
+	}
+	if len(feed.Items) != 1 {
+		t.Fatalf("items = %d", len(feed.Items))
+	}
+	media := feed.Items[0].Media
+	if len(media) != 2 {
+		t.Fatalf("media = %+v, want only legitimate direct and group attachments", media)
+	}
+	if media[0].URL != "https://example.com/legitimate-direct" || media[1].URL != "https://example.com/legitimate-group" {
+		t.Fatalf("media urls = %+v", media)
+	}
+}
+
+func TestParseFeedAtomStructuredMetadataAndInheritance(t *testing.T) {
+	const structured = `<feed xmlns="http://www.w3.org/2005/Atom">
+		<title>F</title>
+		<link rel="alternate" href="https://example.com/"/>
+		<generator uri="https://generator.example/" version="2.1">Fixture Atom Generator</generator>
+		<author><name>Feed Author</name><email>feed@example.com</email><uri>https://example.com/feed-author</uri></author>
+		<category term="golang" label="Go" scheme="https://example.com/categories/golang"/>
+		<entry>
+			<title>Inherited</title><id>inherited</id><link rel="alternate" href="https://example.com/inherited"/>
+		</entry>
+		<entry>
+			<title>Own</title><id>own</id><link rel="alternate" href="https://example.com/own"/>
+			<author><name>Item Author</name><uri>https://example.com/item-author</uri></author>
+			<category term="rss" label="RSS" scheme="https://example.com/categories/rss"/>
+		</entry>
+	</feed>`
+	feed, err := parseFeed([]byte(structured))
+	if err != nil {
+		t.Fatalf("parseFeed: %v", err)
+	}
+	if feed.Generator == nil || stringValue(feed.Generator.Label) != "Fixture Atom Generator" || stringValue(feed.Generator.Version) != "2.1" || stringValue(feed.Generator.URL) != "https://generator.example/" {
+		t.Fatalf("generator = %+v", feed.Generator)
+	}
+	if len(feed.Authors) != 1 || stringValue(feed.Authors[0].URL) != "https://example.com/feed-author" {
+		t.Fatalf("feed authors = %+v", feed.Authors)
+	}
+	if len(feed.Categories) != 1 || stringValue(feed.Categories[0].Term) != "golang" || stringValue(feed.Categories[0].Label) != "Go" || stringValue(feed.Categories[0].URL) != "https://example.com/categories/golang" {
+		t.Fatalf("feed categories = %+v", feed.Categories)
+	}
+	if len(feed.Items) != 2 {
+		t.Fatalf("items = %d", len(feed.Items))
+	}
+	inherited := feed.Items[0]
+	if len(inherited.Authors) != 1 || stringValue(inherited.Authors[0].URL) != "https://example.com/feed-author" {
+		t.Fatalf("inherited authors = %+v", inherited.Authors)
+	}
+	if len(inherited.Categories) != 1 || stringValue(inherited.Categories[0].Term) != "golang" || stringValue(inherited.Categories[0].Label) != "Go" {
+		t.Fatalf("inherited categories = %+v", inherited.Categories)
+	}
+	own := feed.Items[1]
+	if len(own.Authors) != 1 || stringValue(own.Authors[0].Name) != "Item Author" || stringValue(own.Authors[0].URL) != "https://example.com/item-author" {
+		t.Fatalf("own authors = %+v", own.Authors)
+	}
+	if len(own.Categories) != 1 || stringValue(own.Categories[0].Term) != "rss" || stringValue(own.Categories[0].Label) != "RSS" || stringValue(own.Categories[0].URL) != "https://example.com/categories/rss" {
+		t.Fatalf("own categories = %+v", own.Categories)
+	}
+}

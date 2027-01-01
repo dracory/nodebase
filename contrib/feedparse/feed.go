@@ -3,6 +3,7 @@ package feedparse
 import (
 	"bytes"
 	"encoding/xml"
+	"io"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -13,6 +14,8 @@ import (
 	"github.com/mmcdole/gofeed/atom"
 	ext "github.com/mmcdole/gofeed/extensions"
 	"github.com/mmcdole/gofeed/rss"
+	xpp "github.com/mmcdole/goxpp/v2"
+	"golang.org/x/net/html/charset"
 )
 
 // feedDocument mirrors the JSON shape produced by the contrib's
@@ -98,11 +101,12 @@ func parseFeed(data []byte) (feedDocument, error) {
 	// reference parser keeps published null. Retain the source entries so the
 	// mapper can distinguish a real publication date from that fallback.
 	parser.KeepOriginalFeed = true
-	parsed, err := parser.Parse(bytes.NewReader(canonicalMediaRSSInput(data)))
+	input := canonicalMediaRSSInput(data)
+	parsed, err := parser.Parse(bytes.NewReader(input))
 	if err != nil || parsed == nil || parsed.FeedType == "json" {
 		return feedDocument{}, errNotAFeed
 	}
-	mediaItems := mediaRSSItems(parsed)
+	mediaItems := mediaRSSItems(parsed, input)
 	metaType := parsed.FeedType
 	if parsed.FeedType == "rss" {
 		if root := xmlRootName(data); root != "" {
@@ -126,8 +130,16 @@ func xmlRootName(data []byte) string {
 }
 
 func mapFeed(feed *gofeed.Feed, metaType string, mediaItems [][]feedMedia) feedDocument {
+	var atomFeed *atom.Feed
+	if original, ok := feed.OriginalFeed().(*atom.Feed); ok && original != nil {
+		atomFeed = original
+	}
 	authors := mapAuthors(feed.Authors)
 	categories := mapCategories(feed.Categories)
+	if atomFeed != nil {
+		authors = mapAtomAuthors(atomFeed.Authors)
+		categories = mapAtomCategories(atomFeed.Categories)
+	}
 	doc := feedDocument{
 		Meta: feedMeta{
 			Type:    nullableString(metaType),
@@ -146,12 +158,18 @@ func mapFeed(feed *gofeed.Feed, metaType string, mediaItems [][]feedMedia) feedD
 		Categories:  categories,
 		Items:       make([]feedItem, 0, len(feed.Items)),
 	}
-	if feed.Generator != "" {
+	if atomFeed != nil && atomFeed.Generator != nil {
+		doc.Generator = &feedGenerator{
+			Label:   nullableString(atomFeed.Generator.Value),
+			Version: nullableString(atomFeed.Generator.Version),
+			URL:     nullableString(atomFeed.Generator.URI),
+		}
+	} else if feed.Generator != "" {
 		doc.Generator = &feedGenerator{Label: nullableString(feed.Generator)}
 	}
 	var atomEntries []*atom.Entry
-	if original, ok := feed.OriginalFeed().(*atom.Feed); ok && original != nil {
-		atomEntries = original.Entries
+	if atomFeed != nil {
+		atomEntries = atomFeed.Entries
 	}
 	for itemIndex, item := range feed.Items {
 		if item == nil {
@@ -162,8 +180,11 @@ func mapFeed(feed *gofeed.Feed, metaType string, mediaItems [][]feedMedia) feedD
 			media = mediaItems[itemIndex]
 		}
 		mapped := mapItem(item, feed.Link, media)
-		if feed.FeedType == "atom" && itemIndex < len(atomEntries) {
-			mapped.Published = isoDate(atomEntries[itemIndex].PublishedParsed)
+		if feed.FeedType == "atom" && itemIndex < len(atomEntries) && atomEntries[itemIndex] != nil {
+			entry := atomEntries[itemIndex]
+			mapped.Published = isoDate(entry.PublishedParsed)
+			mapped.Authors = mapAtomAuthors(entry.Authors)
+			mapped.Categories = mapAtomCategories(entry.Categories)
 		}
 		// The contrib parser inherits feed authors/categories onto items that
 		// do not declare their own.
@@ -258,8 +279,27 @@ func mapAuthors(authors []*gofeed.Person) []feedAuthor {
 		mapped := feedAuthor{
 			Name:  nullableString(author.Name),
 			Email: nullableString(author.Email),
+			URL:   nullableString(author.URL),
 		}
-		if mapped.Name != nil || mapped.Email != nil {
+		if mapped.Name != nil || mapped.Email != nil || mapped.URL != nil {
+			out = append(out, mapped)
+		}
+	}
+	return out
+}
+
+func mapAtomAuthors(authors []*atom.Person) []feedAuthor {
+	out := make([]feedAuthor, 0, len(authors))
+	for _, author := range authors {
+		if author == nil {
+			continue
+		}
+		mapped := feedAuthor{
+			Name:  nullableString(author.Name),
+			Email: nullableString(author.Email),
+			URL:   nullableString(author.URI),
+		}
+		if mapped.Name != nil || mapped.Email != nil || mapped.URL != nil {
 			out = append(out, mapped)
 		}
 	}
@@ -280,6 +320,29 @@ func mapCategories(categories []string) []feedCategory {
 			continue
 		}
 		out = append(out, feedCategory{Label: term, Term: term})
+	}
+	return out
+}
+
+func mapAtomCategories(categories []*atom.Category) []feedCategory {
+	out := make([]feedCategory, 0, len(categories))
+	for _, category := range categories {
+		if category == nil {
+			continue
+		}
+		term := nullableString(category.Term)
+		if term == nil {
+			continue
+		}
+		label := nullableString(category.Label)
+		if label == nil {
+			label = term
+		}
+		out = append(out, feedCategory{
+			Label: label,
+			Term:  term,
+			URL:   nullableString(category.Scheme),
+		})
 	}
 	return out
 }
@@ -394,13 +457,20 @@ func rewriteMediaRSSNamespaceAttrs(tag []byte) []byte {
 // keeps media aligned with articles even when unrelated foreign extension
 // elements happen to be named item or entry, and lets gofeed handle charset,
 // entity, placement, ordering, and XML Base semantics.
-func mediaRSSItems(feed *gofeed.Feed) [][]feedMedia {
+func mediaRSSItems(feed *gofeed.Feed, input []byte) [][]feedMedia {
+	scanned := scanMediaRSSNamespaces(input, feed.FeedType)
+	itemScan := func(index int) *mediaScanItem {
+		if index < len(scanned) {
+			return &scanned[index]
+		}
+		return nil
+	}
 	switch original := feed.OriginalFeed().(type) {
 	case *rss.Feed:
 		out := make([][]feedMedia, len(original.Items))
 		for i, item := range original.Items {
 			if item != nil {
-				out[i] = mediaRSSExtensions(item.Extensions)
+				out[i] = mediaRSSExtensions(item.Extensions, itemScan(i))
 			}
 		}
 		return out
@@ -408,7 +478,7 @@ func mediaRSSItems(feed *gofeed.Feed) [][]feedMedia {
 		out := make([][]feedMedia, len(original.Entries))
 		for i, entry := range original.Entries {
 			if entry != nil {
-				out[i] = mediaRSSExtensions(entry.Extensions)
+				out[i] = mediaRSSExtensions(entry.Extensions, itemScan(i))
 			}
 		}
 		return out
@@ -417,19 +487,144 @@ func mediaRSSItems(feed *gofeed.Feed) [][]feedMedia {
 	}
 }
 
-func mediaRSSExtensions(extensions ext.Extensions) []feedMedia {
+type mediaScanItem struct {
+	directContentValid []bool
+	groups             []mediaScanGroup
+}
+
+type mediaScanGroup struct {
+	valid         bool
+	contentsValid []bool
+}
+
+func scanMediaRSSNamespaces(input []byte, feedType string) []mediaScanItem {
+	decoder := xml.NewDecoder(bytes.NewReader(input))
+	decoder.Strict = false
+	decoder.CharsetReader = func(label string, input io.Reader) (io.Reader, error) {
+		return charset.NewReaderLabel(label, input)
+	}
+	parser := xpp.New(decoder)
+	var out []mediaScanItem
+	itemIndex := -1
+	itemDepth := 0
+	for {
+		event, err := parser.Next()
+		if err != nil {
+			return out
+		}
+		if event == xpp.EndDocument {
+			return out
+		}
+		if event == xpp.EndTag && itemIndex >= 0 && parser.Depth() == itemDepth {
+			itemIndex = -1
+			itemDepth = 0
+			continue
+		}
+		if event != xpp.StartTag {
+			continue
+		}
+		name := parser.Name()
+		space := strings.TrimSpace(parser.Space())
+		if itemIndex < 0 && isFeedItemStart(feedType, name, space) {
+			itemIndex = len(out)
+			itemDepth = parser.Depth()
+			out = append(out, mediaScanItem{})
+			continue
+		}
+		if itemIndex < 0 {
+			continue
+		}
+		relativeDepth := parser.Depth() - itemDepth
+		if relativeDepth != 1 && relativeDepth != 2 {
+			continue
+		}
+		if mediaExtensionKey(space, parser) != "media" {
+			continue
+		}
+		current := &out[itemIndex]
+		if relativeDepth == 1 {
+			switch name {
+			case "content":
+				current.directContentValid = append(current.directContentValid, isMediaRSSNamespace(space))
+			case "group":
+				current.groups = append(current.groups, mediaScanGroup{valid: isMediaRSSNamespace(space)})
+			}
+			continue
+		}
+		if name == "content" && len(current.groups) > 0 {
+			group := &current.groups[len(current.groups)-1]
+			group.contentsValid = append(group.contentsValid, group.valid && isMediaRSSNamespace(space))
+		}
+	}
+}
+
+func isFeedItemStart(feedType, name, space string) bool {
+	switch feedType {
+	case "atom":
+		return name == "entry" && (space == "http://www.w3.org/2005/Atom" || space == "http://purl.org/atom/ns#")
+	case "rss":
+		return name == "item" && (space == "" || space == "http://purl.org/rss/1.0/" || space == "http://channel.netscape.com/rdf/simple/0.9/" || space == "http://my.netscape.com/rdf/simple/0.9/")
+	}
+	return false
+}
+
+func mediaExtensionKey(space string, parser *xpp.Parser) string {
+	space = strings.TrimSpace(space)
+	if isMediaRSSNamespace(space) {
+		return "media"
+	}
+	if prefix, ok := parser.PrefixForURI(space); ok && prefix != "" {
+		return prefix
+	}
+	return space
+}
+
+func isMediaRSSNamespace(space string) bool {
+	switch strings.TrimSpace(space) {
+	case "http://search.yahoo.com/mrss", "http://search.yahoo.com/mrss/", "https://search.yahoo.com/mrss", "https://search.yahoo.com/mrss/":
+		return true
+	}
+	return false
+}
+
+func mediaRSSExtensions(extensions ext.Extensions, scan *mediaScanItem) []feedMedia {
 	mediaExtensions := extensions["media"]
 	if len(mediaExtensions) == 0 {
 		return nil
 	}
 	var media []feedMedia
-	for _, content := range mediaExtensions["content"] {
+	directContents := mediaExtensions["content"]
+	if scan != nil && len(scan.directContentValid) == len(directContents) {
+		filtered := make([]ext.Extension, 0, len(directContents))
+		for i, content := range directContents {
+			if scan.directContentValid[i] {
+				filtered = append(filtered, content)
+			}
+		}
+		directContents = filtered
+	} else if scan != nil {
+		directContents = nil
+	}
+	for _, content := range directContents {
 		if entry, ok := mediaRSSContent(content, nil); ok {
 			media = append(media, entry)
 		}
 	}
-	for _, group := range mediaExtensions["group"] {
-		for _, content := range group.Children["content"] {
+	for groupIndex, group := range mediaExtensions["group"] {
+		groupContents := group.Children["content"]
+		if scan != nil {
+			if groupIndex >= len(scan.groups) || len(scan.groups[groupIndex].contentsValid) != len(groupContents) || !scan.groups[groupIndex].valid {
+				continue
+			}
+			filtered := make([]ext.Extension, 0, len(groupContents))
+			for i, content := range groupContents {
+				if scan.groups[groupIndex].contentsValid[i] {
+					filtered = append(filtered, content)
+				}
+			}
+			groupContents = filtered
+		}
+		for _, content := range groupContents {
 			if entry, ok := mediaRSSContent(content, &group); ok {
 				media = append(media, entry)
 			}

@@ -3,6 +3,7 @@ package sqlstringformat
 import (
 	"context"
 	_ "embed"
+	"reflect"
 	"strconv"
 	"strings"
 
@@ -158,20 +159,16 @@ func resolvePath(view map[string]any, path string) any {
 			if !ok {
 				return nil
 			}
-		case []any:
-			index, err := strconv.Atoi(seg)
-			if err != nil || index < 0 || index >= len(container) {
-				return nil
-			}
-			cur = container[index]
-		case []map[string]any:
-			index, err := strconv.Atoi(seg)
-			if err != nil || index < 0 || index >= len(container) {
-				return nil
-			}
-			cur = container[index]
 		default:
-			return nil
+			value := reflect.ValueOf(cur)
+			if !value.IsValid() || (value.Kind() != reflect.Slice && value.Kind() != reflect.Array) {
+				return nil
+			}
+			index, err := strconv.Atoi(seg)
+			if err != nil || index < 0 || index >= value.Len() {
+				return nil
+			}
+			cur = value.Index(index).Interface()
 		}
 	}
 	return cur

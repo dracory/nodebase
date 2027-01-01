@@ -31,7 +31,9 @@ package mysql
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"reflect"
@@ -254,11 +256,7 @@ func (n *QueryNode) Execute(ctx context.Context, input nodestore.MessageInterfac
 	}
 
 	args, named := bindArgs(input.GetPayload())
-	if named != nil {
-		query = expandNamedParams(query, named)
-		args = nil
-	}
-	result, err := executeQuery(ctx, db, query, args)
+	result, err := executeQuery(ctx, db, query, args, named)
 	if err != nil {
 		if os.Getenv("NODERUN_DEBUG_SQL") == "1" {
 			return nil, fmt.Errorf("mysql query failed: %w\nquery: %s\nargs: %v", err, query, args)
@@ -306,8 +304,9 @@ func (n *QueryNode) resolveConnection() (connectionSpec, error) {
 // required for fixed-offset locations: time.LoadLocation cannot parse
 // "+05:30", but a connector can use time.FixedZone directly.
 type connectionSpec struct {
-	key    string
-	config *mysqlDriver.Config
+	key     string
+	config  *mysqlDriver.Config
+	configs []*mysqlDriver.Config
 }
 
 // poolFor builds (once) and returns the shared *sql.DB for a connection spec.
@@ -315,14 +314,60 @@ func poolFor(spec connectionSpec) (*sql.DB, error) {
 	if v, ok := pools.Load(spec.key); ok {
 		return v.(*sql.DB), nil
 	}
-	connector, err := mysqlDriver.NewConnector(spec.config)
-	if err != nil {
-		return nil, fmt.Errorf("mysql: connector: %w", err)
+	configs := spec.configs
+	if len(configs) == 0 && spec.config != nil {
+		configs = []*mysqlDriver.Config{spec.config}
+	}
+	if len(configs) == 0 {
+		return nil, fmt.Errorf("mysql: connection config missing")
+	}
+	connectors := make([]driver.Connector, 0, len(configs))
+	for _, cfg := range configs {
+		connector, err := mysqlDriver.NewConnector(cfg)
+		if err != nil {
+			return nil, fmt.Errorf("mysql: connector: %w", err)
+		}
+		connectors = append(connectors, connector)
+	}
+	var connector driver.Connector = connectors[0]
+	if len(connectors) > 1 {
+		connector = mysqlFallbackConnector{connectors: connectors}
 	}
 	db := sql.OpenDB(connector)
 	db.SetMaxOpenConns(10)
 	actual, _ := pools.LoadOrStore(spec.key, db)
 	return actual.(*sql.DB), nil
+}
+
+type mysqlFallbackConnector struct {
+	connectors []driver.Connector
+}
+
+func (c mysqlFallbackConnector) Connect(ctx context.Context) (driver.Conn, error) {
+	var lastErr error
+	for _, connector := range c.connectors {
+		conn, err := connector.Connect(ctx)
+		if err == nil {
+			return conn, nil
+		}
+		lastErr = err
+		if !isMySQLCharsetFallbackError(err) {
+			return nil, err
+		}
+	}
+	return nil, lastErr
+}
+
+func (c mysqlFallbackConnector) Driver() driver.Driver {
+	return mysqlDriver.MySQLDriver{}
+}
+
+func isMySQLCharsetFallbackError(err error) bool {
+	var mysqlErr *mysqlDriver.MySQLError
+	if !errors.As(err, &mysqlErr) {
+		return false
+	}
+	return mysqlErr.Number == 1115 || mysqlErr.Number == 1273
 }
 
 // normalizeTLSMode validates the go-sql-driver TLS modes exposed by the
@@ -360,40 +405,63 @@ func buildConnectionSpec(d map[string]any) (connectionSpec, error) {
 		return connectionSpec{}, err
 	}
 
-	charset, collation, err := normalizeMySQLCharsetList(charset)
+	charsets, err := normalizeMySQLCharsetList(charset)
 	if err != nil {
 		return connectionSpec{}, err
 	}
-	// Parse the charset through the driver's DSN parser rather than the
-	// structured Charset option: the parser preserves comma-separated fallback
-	// lists, while Charset(charset, "") stores the whole list as one name.
-	cfg, err := mysqlDriver.ParseDSN("/?charset=" + charset)
-	if err != nil {
-		return connectionSpec{}, fmt.Errorf("mysql: charset %q: %w", charset, err)
+	hasExplicitCollation := false
+	for _, item := range charsets {
+		if item.collation != "" {
+			hasExplicitCollation = true
+			break
+		}
 	}
-	cfg.User = stringOf(d["user"])
-	cfg.Passwd = stringOf(d["password"])
-	cfg.Net = "tcp"
-	cfg.Addr = host + ":" + port
-	cfg.DBName = stringOf(d["db"])
-	cfg.ParseTime = true
-	cfg.MultiStatements = true
-	// The reference mysql2 query API formats positional parameters on the
-	// client. Interpolation also keeps multi-statement batches on the text
-	// protocol; MySQL prepared statements cannot execute those batches. The
-	// driver refuses interpolation for legacy multibyte charsets where
-	// backslash escaping is unsafe, so those connections use the prepared
-	// protocol instead of failing at connect time.
-	cfg.InterpolateParams = mysqlCharsetListSafeForInterpolation(charset)
-	cfg.Collation = collation
-	cfg.Timeout = 30 * time.Second
-	cfg.TLSConfig = tlsMode
-	cfg.Loc = location
-	// FormatDSN is a deterministic pool key here, not the connection mechanism;
-	// append the exact zone name/offset because fixed-zone String values are not
-	// guaranteed to round-trip through textual DSN parsing.
-	key := fmt.Sprintf("%s|loc=%s", cfg.FormatDSN(), location.String())
-	return connectionSpec{key: key, config: cfg}, nil
+	groups := charsets
+	if !hasExplicitCollation {
+		names := make([]string, len(charsets))
+		for i, item := range charsets {
+			names[i] = item.charset
+		}
+		// Without explicit collations the driver can safely use its normal
+		// comma-separated charset fallback list in one connection attempt.
+		groups = []mysqlCharsetCollation{{charset: strings.Join(names, ",")}}
+	}
+
+	configs := make([]*mysqlDriver.Config, 0, len(groups))
+	keyParts := make([]string, 0, len(groups))
+	for _, group := range groups {
+		// Parse the charset through the driver's DSN parser rather than the
+		// structured Charset option: the parser initializes the driver's private
+		// charset fallback representation correctly.
+		cfg, err := mysqlDriver.ParseDSN("/?charset=" + group.charset)
+		if err != nil {
+			return connectionSpec{}, fmt.Errorf("mysql: charset %q: %w", group.charset, err)
+		}
+		cfg.User = stringOf(d["user"])
+		cfg.Passwd = stringOf(d["password"])
+		cfg.Net = "tcp"
+		cfg.Addr = host + ":" + port
+		cfg.DBName = stringOf(d["db"])
+		cfg.ParseTime = true
+		cfg.MultiStatements = true
+		// The reference mysql2 query API formats positional parameters on the
+		// client. Interpolation also keeps multi-statement batches on the text
+		// protocol; MySQL prepared statements cannot execute those batches. The
+		// driver refuses interpolation for legacy multibyte charsets where
+		// backslash escaping is unsafe, so those connections use the prepared
+		// protocol instead of failing at connect time.
+		cfg.InterpolateParams = mysqlCharsetListSafeForInterpolation(group.charset)
+		cfg.Collation = group.collation
+		cfg.Timeout = 30 * time.Second
+		cfg.TLSConfig = tlsMode
+		cfg.Loc = location
+		configs = append(configs, cfg)
+		// FormatDSN is a deterministic pool key here, not the connection mechanism;
+		// append the exact zone name/offset because fixed-zone String values are not
+		// guaranteed to round-trip through textual DSN parsing.
+		keyParts = append(keyParts, fmt.Sprintf("%s|loc=%s", cfg.FormatDSN(), location.String()))
+	}
+	return connectionSpec{key: strings.Join(keyParts, "|fallback="), config: configs[0], configs: configs}, nil
 }
 
 func mysqlCharsetListSafeForInterpolation(charsets string) bool {
@@ -406,35 +474,42 @@ func mysqlCharsetListSafeForInterpolation(charsets string) bool {
 	return true
 }
 
-func normalizeMySQLCharsetList(raw string) (string, string, error) {
+type mysqlCharsetCollation struct {
+	charset   string
+	collation string
+}
+
+func normalizeMySQLCharsetList(raw string) ([]mysqlCharsetCollation, error) {
 	parts := strings.Split(raw, ",")
-	out := make([]string, 0, len(parts))
-	collation := ""
+	out := make([]mysqlCharsetCollation, 0, len(parts))
 	for _, part := range parts {
 		part = strings.ToLower(strings.TrimSpace(part))
-		// Node-RED configs sometimes carry a collation (utf8mb4_unicode_ci)
-		// in the charset field. Keep that collation for the connection while
-		// passing only the charset name in the driver's charset fallback list.
-		if strings.Count(part, "_") >= 2 {
-			explicit := part
-			part = strings.SplitN(part, "_", 2)[0]
-			if collation == "" {
-				collation = explicit
-			} else if collation != explicit {
-				return "", "", fmt.Errorf("mysql: charset list %q contains conflicting collations", raw)
-			}
-		}
 		if part == "" {
-			return "", "", fmt.Errorf("mysql: charset list %q contains an empty entry", raw)
+			return nil, fmt.Errorf("mysql: charset list %q contains an empty entry", raw)
 		}
-		for _, r := range part {
-			if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '_' {
-				return "", "", fmt.Errorf("mysql: unsupported charset %q", part)
-			}
+		if !validMySQLCharsetName(part) {
+			return nil, fmt.Errorf("mysql: unsupported charset %q", part)
 		}
-		out = append(out, part)
+		item := mysqlCharsetCollation{charset: part}
+		// Node-RED configs sometimes carry a collation (utf8mb4_unicode_ci)
+		// in the charset field. Keep it paired with its own charset so fallback
+		// entries do not inherit an incompatible collation.
+		if strings.Count(part, "_") >= 2 {
+			item.collation = part
+			item.charset = strings.SplitN(part, "_", 2)[0]
+		}
+		out = append(out, item)
 	}
-	return strings.Join(out, ","), collation, nil
+	return out, nil
+}
+
+func validMySQLCharsetName(part string) bool {
+	for _, r := range part {
+		if (r < 'a' || r > 'z') && (r < '0' || r > '9') && r != '_' {
+			return false
+		}
+	}
+	return part != ""
 }
 
 func parseMySQLLocation(tz string) (*time.Location, error) {
@@ -477,7 +552,8 @@ func bindArgs(payload any) ([]any, map[string]any) {
 // expandNamedParams replaces :key placeholders with escaped literals,
 // mirroring the contrib's customQueryFormat. Scanning is lexical so names
 // inside strings, quoted identifiers, and comments remain text.
-func expandNamedParams(query string, values map[string]any) string {
+func expandNamedParams(query string, values map[string]any, noBackslashEscapesOption ...bool) string {
+	noBackslashEscapes := len(noBackslashEscapesOption) > 0 && noBackslashEscapesOption[0]
 	var b strings.Builder
 	state := byte(0) // 0 normal, '\'', '"', '`', line comment 'l', block comment 'b'
 	for i := 0; i < len(query); i++ {
@@ -489,7 +565,7 @@ func expandNamedParams(query string, values map[string]any) string {
 		switch state {
 		case '\'':
 			b.WriteByte(c)
-			if c == '\\' && i+1 < len(query) {
+			if c == '\\' && !noBackslashEscapes && i+1 < len(query) {
 				i++
 				b.WriteByte(query[i])
 			} else if c == '\'' {
@@ -498,7 +574,7 @@ func expandNamedParams(query string, values map[string]any) string {
 			continue
 		case '"':
 			b.WriteByte(c)
-			if c == '\\' && i+1 < len(query) {
+			if c == '\\' && !noBackslashEscapes && i+1 < len(query) {
 				i++
 				b.WriteByte(query[i])
 			} else if c == '"' {
@@ -554,7 +630,7 @@ func expandNamedParams(query string, values map[string]any) string {
 			}
 			key := query[i+1 : j]
 			if val, ok := values[key]; ok {
-				b.WriteString(escapeValue(val))
+				b.WriteString(escapeValue(val, noBackslashEscapes))
 			} else {
 				b.WriteString(query[i:j])
 			}
@@ -575,7 +651,8 @@ func isIdentChar(c byte) bool { return isIdentStart(c) || (c >= '0' && c <= '9')
 // The escaping mirrors mysql2/sqlstring rather than relying on quote
 // doubling: backslashes and control bytes are significant in MySQL string
 // literals and must not be able to terminate the literal.
-func escapeValue(v any) string {
+func escapeValue(v any, noBackslashEscapesOption ...bool) string {
+	noBackslashEscapes := len(noBackslashEscapesOption) > 0 && noBackslashEscapesOption[0]
 	switch t := v.(type) {
 	case nil:
 		return "NULL"
@@ -585,7 +662,7 @@ func escapeValue(v any) string {
 		}
 		return "false"
 	case string:
-		return escapeMySQLString(t)
+		return escapeMySQLString(t, noBackslashEscapes)
 	case float64:
 		return strconv.FormatFloat(t, 'g', -1, 64)
 	case float32:
@@ -600,9 +677,9 @@ func escapeValue(v any) string {
 		parts := make([]string, len(t))
 		for i, item := range t {
 			if nested, ok := item.([]any); ok {
-				parts[i] = "(" + escapeMySQLArray(nested) + ")"
+				parts[i] = "(" + escapeMySQLArray(nested, noBackslashEscapes) + ")"
 			} else {
-				parts[i] = escapeValue(item)
+				parts[i] = escapeValue(item, noBackslashEscapes)
 			}
 		}
 		return strings.Join(parts, ", ")
@@ -614,30 +691,43 @@ func escapeValue(v any) string {
 		sortMySQLKeys(keys)
 		parts := make([]string, 0, len(keys))
 		for _, key := range keys {
-			parts = append(parts, escapeMySQLIdentifier(key)+" = "+escapeValue(t[key]))
+			parts = append(parts, escapeMySQLIdentifier(key)+" = "+escapeValue(t[key], noBackslashEscapes))
 		}
 		return strings.Join(parts, ", ")
 	default:
-		return escapeMySQLString(fmt.Sprint(t))
+		return escapeMySQLString(fmt.Sprint(t), noBackslashEscapes)
 	}
 }
 
-func escapeMySQLArray(values []any) string {
+func escapeMySQLArray(values []any, noBackslashEscapesOption ...bool) string {
+	noBackslashEscapes := len(noBackslashEscapesOption) > 0 && noBackslashEscapesOption[0]
 	parts := make([]string, len(values))
 	for i, item := range values {
 		if nested, ok := item.([]any); ok {
-			parts[i] = "(" + escapeMySQLArray(nested) + ")"
+			parts[i] = "(" + escapeMySQLArray(nested, noBackslashEscapes) + ")"
 		} else {
-			parts[i] = escapeValue(item)
+			parts[i] = escapeValue(item, noBackslashEscapes)
 		}
 	}
 	return strings.Join(parts, ", ")
 }
 
-func escapeMySQLString(text string) string {
+func escapeMySQLString(text string, noBackslashEscapesOption ...bool) string {
+	noBackslashEscapes := len(noBackslashEscapesOption) > 0 && noBackslashEscapesOption[0]
 	var b strings.Builder
-	b.Grow(len(text) + 2)
+	b.Grow(len(text)*2 + 2)
 	b.WriteByte('\'')
+	if noBackslashEscapes {
+		for i := 0; i < len(text); i++ {
+			if text[i] == '\'' {
+				b.WriteString("''")
+			} else {
+				b.WriteByte(text[i])
+			}
+		}
+		b.WriteByte('\'')
+		return b.String()
+	}
 	for i := 0; i < len(text); i++ {
 		c := text[i]
 		switch c {
@@ -853,14 +943,24 @@ func mysqlStatementSQLMode(statement string, noBackslashEscapesOption ...bool) (
 }
 
 func isMySQLProgramDefinition(query string) bool {
-	words := sqlLeadingWords(query, 8)
-	if len(words) < 3 || words[0] != "create" {
+	tokens := sqlLexTokens(query, false)
+	if len(tokens) == 0 || tokens[0].kind != 'w' || tokens[0].text != "create" {
 		return false
 	}
-	for _, word := range words[1:] {
-		switch word {
+	wordsSeen := 0
+	for _, token := range tokens[1:] {
+		if token.kind != 'w' {
+			continue
+		}
+		wordsSeen++
+		if wordsSeen > 24 {
+			return false
+		}
+		switch token.text {
 		case "procedure", "function", "trigger", "event":
 			return true
+		case "table", "view", "index", "database", "schema", "user", "role":
+			return false
 		}
 	}
 	return false
@@ -1287,7 +1387,11 @@ func mysqlSessionNoBackslashEscapes(ctx context.Context, conn *sql.Conn) (bool, 
 // statements produce arrays of row objects, while writes produce result
 // headers carrying insertId and affectedRows. Multi-statement batches produce
 // one result entry per statement.
-func executeQuery(ctx context.Context, db *sql.DB, query string, args []any) (any, error) {
+func executeQuery(ctx context.Context, db *sql.DB, query string, args []any, namedOption ...map[string]any) (any, error) {
+	var named map[string]any
+	if len(namedOption) > 0 {
+		named = namedOption[0]
+	}
 	conn, err := db.Conn(ctx)
 	if err != nil {
 		return nil, err
@@ -1295,11 +1399,15 @@ func executeQuery(ctx context.Context, db *sql.DB, query string, args []any) (an
 	defer func() { _ = conn.Close() }()
 
 	noBackslashEscapes := false
-	if strings.Contains(query, "\\") || strings.Contains(strings.ToLower(query), "sql_mode") {
+	if named != nil || strings.Contains(query, "\\") || strings.Contains(strings.ToLower(query), "sql_mode") {
 		noBackslashEscapes, err = mysqlSessionNoBackslashEscapes(ctx, conn)
 		if err != nil {
 			return nil, fmt.Errorf("mysql: determine session sql_mode before parsing query: %w", err)
 		}
+	}
+	if named != nil {
+		query = expandNamedParams(query, named, noBackslashEscapes)
+		args = nil
 	}
 	statements := splitMySQLStatements(query, noBackslashEscapes)
 	if len(statements) == 0 {
@@ -1515,6 +1623,27 @@ func executeMySQLStatement(ctx context.Context, conn *sql.Conn, statement mysqlS
 		if err != nil {
 			return nil, err
 		}
+		if isMySQLCallStatement(statement.text) {
+			sets, sawRowSet, readErr := readSQLRowSets(rows)
+			closeErr := rows.Close()
+			if readErr != nil {
+				return nil, readErr
+			}
+			if closeErr != nil {
+				return nil, closeErr
+			}
+			header, err := mysqlCallResultHeader(ctx, conn)
+			if err != nil {
+				return nil, err
+			}
+			if !sawRowSet {
+				return header, nil
+			}
+			out := make([]any, 0, len(sets)+1)
+			out = append(out, sets...)
+			out = append(out, header)
+			return out, nil
+		}
 		result, readErr := readSQLRows(rows)
 		closeErr := rows.Close()
 		if readErr != nil {
@@ -1531,6 +1660,52 @@ func executeMySQLStatement(ctx context.Context, conn *sql.Conn, statement mysqlS
 		return nil, err
 	}
 	return mysqlResultHeader(res)
+}
+
+func isMySQLCallStatement(statement string) bool {
+	words := sqlLeadingWords(statement, 1)
+	return len(words) == 1 && words[0] == "call"
+}
+
+// mysqlCallResultHeader reads the procedure CALL's trailing affected-row
+// state from the same session after its result stream has been consumed. It
+// does not re-run the procedure. database/sql does not expose the final OK
+// packet itself through *sql.Rows. That packet's insert id is zero for CALL:
+// inserts inside the procedure belong to the routine, not to the CALL packet.
+func mysqlCallResultHeader(ctx context.Context, conn *sql.Conn) (map[string]any, error) {
+	var affectedRows int64
+	if err := conn.QueryRowContext(ctx, "SELECT ROW_COUNT()").Scan(&affectedRows); err != nil {
+		return nil, fmt.Errorf("mysql: read CALL result header: %w", err)
+	}
+	return map[string]any{"affectedRows": affectedRows, "insertId": int64(0)}, nil
+}
+
+func readSQLRowSets(rows *sql.Rows) ([]any, bool, error) {
+	sets := make([]any, 0, 1)
+	sawRowSet := false
+	for {
+		cols, err := rows.Columns()
+		if err != nil {
+			return nil, false, err
+		}
+		if len(cols) > 0 {
+			sawRowSet = true
+		}
+		set, err := readCurrentSQLResultSet(rows)
+		if err != nil {
+			return nil, false, err
+		}
+		if len(cols) > 0 {
+			sets = append(sets, set)
+		}
+		if !rows.NextResultSet() {
+			break
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, err
+	}
+	return sets, sawRowSet, nil
 }
 
 func mysqlResultHeader(res sql.Result) (map[string]any, error) {

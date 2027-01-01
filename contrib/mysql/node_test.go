@@ -200,28 +200,64 @@ type fakeMySQLResult struct {
 func (r fakeMySQLResult) LastInsertId() (int64, error) { return r.insertID, nil }
 func (r fakeMySQLResult) RowsAffected() (int64, error) { return r.affected, nil }
 
+type fakeMySQLResultSet struct {
+	cols   []string
+	types  []string
+	values [][]driver.Value
+	index  int
+}
+
 type fakeMySQLRows struct {
 	cols     []string
 	types    []string
 	values   [][]driver.Value
 	index    int
+	sets     []fakeMySQLResultSet
+	setIndex int
 	closeErr error
 }
 
-func (r *fakeMySQLRows) Columns() []string { return r.cols }
+func (r *fakeMySQLRows) resultSets() []fakeMySQLResultSet {
+	if r.sets == nil {
+		r.sets = []fakeMySQLResultSet{{cols: r.cols, types: r.types, values: r.values, index: r.index}}
+	}
+	return r.sets
+}
+
+func (r *fakeMySQLRows) currentResultSet() *fakeMySQLResultSet {
+	sets := r.resultSets()
+	if r.setIndex >= len(sets) {
+		return &sets[len(sets)-1]
+	}
+	return &sets[r.setIndex]
+}
+
+func (r *fakeMySQLRows) Columns() []string { return r.currentResultSet().cols }
 func (r *fakeMySQLRows) Close() error      { return r.closeErr }
 func (r *fakeMySQLRows) ColumnTypeDatabaseTypeName(i int) string {
-	if i < len(r.types) {
-		return r.types[i]
+	types := r.currentResultSet().types
+	if i < len(types) {
+		return types[i]
 	}
 	return ""
 }
 func (r *fakeMySQLRows) Next(dest []driver.Value) error {
-	if r.index >= len(r.values) {
+	set := r.currentResultSet()
+	if set.index >= len(set.values) {
 		return io.EOF
 	}
-	copy(dest, r.values[r.index])
-	r.index++
+	copy(dest, set.values[set.index])
+	set.index++
+	return nil
+}
+func (r *fakeMySQLRows) HasNextResultSet() bool {
+	return r.setIndex+1 < len(r.resultSets())
+}
+func (r *fakeMySQLRows) NextResultSet() error {
+	if !r.HasNextResultSet() {
+		return io.EOF
+	}
+	r.setIndex++
 	return nil
 }
 
@@ -613,4 +649,131 @@ func TestExpandMySQLListValuesIdentifierList(t *testing.T) {
 	if len(args) != 1 || args[0] != 7 {
 		t.Fatalf("identifier list args = %#v", args)
 	}
+}
+
+func TestSplitMySQLStatementsDefinerProcedures(t *testing.T) {
+	for _, query := range []string{
+		"CREATE DEFINER = CURRENT_USER PROCEDURE p() BEGIN SELECT 1; END; SELECT 2",
+		"CREATE DEFINER=`root`@`localhost` PROCEDURE p() BEGIN SELECT 1; END; SELECT 2",
+	} {
+		parts := splitMySQLStatements(query)
+		if len(parts) != 2 {
+			t.Fatalf("got %d statements for %q: %#v", len(parts), query, parts)
+		}
+		if !strings.Contains(parts[0].text, "SELECT 1; END") || !strings.HasPrefix(parts[1].text, "SELECT 2") {
+			t.Fatalf("definer routine split incorrectly: %#v", parts)
+		}
+	}
+}
+
+func TestBuildConnectionSpecMixedCollationFallbackPairs(t *testing.T) {
+	spec, err := buildConnectionSpec(map[string]any{"host": "h", "db": "d", "charset": "utf8mb4_0900_ai_ci,utf8"})
+	if err != nil {
+		t.Fatalf("buildConnectionSpec: %v", err)
+	}
+	if len(spec.configs) != 2 {
+		t.Fatalf("configs = %d, want independent collated and plain fallback attempts", len(spec.configs))
+	}
+	if spec.configs[0].Collation != "utf8mb4_0900_ai_ci" {
+		t.Fatalf("first collation = %q", spec.configs[0].Collation)
+	}
+	if spec.configs[1].Collation != "" {
+		t.Fatalf("plain fallback inherited collation %q", spec.configs[1].Collation)
+	}
+	parts := strings.Split(spec.key, "|fallback=")
+	if len(parts) != 2 || !strings.Contains(parts[0], "charset=utf8mb4") || !strings.Contains(parts[1], "charset=utf8") {
+		t.Fatalf("fallback pool key = %q", spec.key)
+	}
+}
+
+func TestExpandNamedParamsNoBackslashEscapesDoublesQuotes(t *testing.T) {
+	input := string([]byte{'x', '\'', ';', ' ', 'd', 'r', 'o', 'p', '\\', 0xe9})
+	out := expandNamedParams("SELECT :value", map[string]any{"value": input}, true)
+	want := string([]byte{'S', 'E', 'L', 'E', 'C', 'T', ' ', '\'', 'x', '\'', '\'', ';', ' ', 'd', 'r', 'o', 'p', '\\', 0xe9, '\''})
+	if out != want {
+		t.Fatalf("out bytes = %v (%q), want %v (%q)", []byte(out), out, []byte(want), want)
+	}
+	if strings.Contains(out, `\'`) {
+		t.Fatalf("NO_BACKSLASH_ESCAPES output contains backslash quote escape: %q", out)
+	}
+}
+
+func TestExecuteQueryNamedParamsReadSessionSQLMode(t *testing.T) {
+	conn := &fakeMySQLConn{queryRows: []driver.Rows{
+		&fakeMySQLRows{cols: []string{"sql_mode"}, values: [][]driver.Value{{[]byte("NO_BACKSLASH_ESCAPES")}}},
+		&fakeMySQLRows{cols: []string{"n"}, values: [][]driver.Value{{int64(1)}}},
+	}}
+	if _, err := executeQuery(context.Background(), fakeMySQLDB(conn), "SELECT :value AS n", nil, map[string]any{"value": "it's"}); err != nil {
+		t.Fatalf("executeQuery: %v", err)
+	}
+	if len(conn.queries) != 2 {
+		t.Fatalf("queries = %#v", conn.queries)
+	}
+	if conn.queries[1] != "SELECT 'it''s' AS n" {
+		t.Fatalf("expanded query = %q", conn.queries[1])
+	}
+}
+
+func fakeMySQLCallHeaderRows(affected int64) *fakeMySQLRows {
+	return &fakeMySQLRows{cols: []string{"ROW_COUNT()"}, values: [][]driver.Value{{affected}}}
+}
+
+func TestExecuteQueryCallResultShapes(t *testing.T) {
+	t.Run("no row sets", func(t *testing.T) {
+		conn := &fakeMySQLConn{queryRows: []driver.Rows{&fakeMySQLRows{}, fakeMySQLCallHeaderRows(1)}}
+		result, err := executeQuery(context.Background(), fakeMySQLDB(conn), "CALL no_rows()", nil)
+		if err != nil {
+			t.Fatalf("executeQuery: %v", err)
+		}
+		header, ok := result.(map[string]any)
+		if !ok || header["affectedRows"] != int64(1) || header["insertId"] != int64(0) {
+			t.Fatalf("no-row CALL result = %#v", result)
+		}
+	})
+
+	t.Run("one row set", func(t *testing.T) {
+		conn := &fakeMySQLConn{queryRows: []driver.Rows{&fakeMySQLRows{
+			cols:   []string{"n"},
+			values: [][]driver.Value{{int64(42)}},
+		}, fakeMySQLCallHeaderRows(0)}}
+		result, err := executeQuery(context.Background(), fakeMySQLDB(conn), "CALL one_row_set()", nil)
+		if err != nil {
+			t.Fatalf("executeQuery: %v", err)
+		}
+		results, ok := result.([]any)
+		if !ok || len(results) != 2 {
+			t.Fatalf("one-set CALL result = %#v", result)
+		}
+		rows, _ := results[0].([]map[string]any)
+		if len(rows) != 1 || rows[0]["n"] != int64(42) {
+			t.Fatalf("CALL rows = %#v", results[0])
+		}
+		header, _ := results[1].(map[string]any)
+		if header["affectedRows"] != int64(0) || header["insertId"] != int64(0) {
+			t.Fatalf("CALL trailing header = %#v", results[1])
+		}
+	})
+
+	t.Run("multiple row sets", func(t *testing.T) {
+		conn := &fakeMySQLConn{queryRows: []driver.Rows{&fakeMySQLRows{sets: []fakeMySQLResultSet{
+			{cols: []string{"a"}, values: [][]driver.Value{{int64(1)}}},
+			{cols: []string{"b"}, values: [][]driver.Value{{int64(2)}, {int64(3)}}},
+		}}, fakeMySQLCallHeaderRows(0)}}
+		result, err := executeQuery(context.Background(), fakeMySQLDB(conn), "CALL multiple_row_sets()", nil)
+		if err != nil {
+			t.Fatalf("executeQuery: %v", err)
+		}
+		results, ok := result.([]any)
+		if !ok || len(results) != 3 {
+			t.Fatalf("multi-set CALL result = %#v", result)
+		}
+		first, _ := results[0].([]map[string]any)
+		second, _ := results[1].([]map[string]any)
+		if len(first) != 1 || len(second) != 2 {
+			t.Fatalf("CALL row sets = %#v", results)
+		}
+		if _, ok := results[2].(map[string]any); !ok {
+			t.Fatalf("CALL trailing header = %#v", results[2])
+		}
+	})
 }

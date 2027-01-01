@@ -100,3 +100,13 @@ func TestResolvePathIndexesArrays(t *testing.T) {
 		t.Fatalf("out-of-range index resolved to %#v", got)
 	}
 }
+
+func TestResolvePathIndexesRepeatedHTTPStringFields(t *testing.T) {
+	view := map[string]any{"payload": map[string]any{"tag": []string{"go", "rss"}}}
+	if got := resolvePath(view, "payload.tag[0]"); got != "go" {
+		t.Fatalf("repeated field resolved to %#v", got)
+	}
+	if got := resolvePath(view, "payload.tag[2]"); got != nil {
+		t.Fatalf("out-of-range repeated field resolved to %#v", got)
+	}
+}
