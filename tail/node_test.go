@@ -7,6 +7,7 @@ package tail
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -22,13 +23,23 @@ import (
 type fakeHost struct {
 	mu      sync.Mutex // guards emitted — the poll loop emits from a goroutine
 	emitted []nodestore.MessageInterface
+	emitErr error
 }
 
 func (h *fakeHost) Emit(wf, nodeID string, p nodestore.MessageInterface, ports []string) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.emitErr != nil {
+		return h.emitErr
+	}
 	h.emitted = append(h.emitted, p)
 	return nil
+}
+
+func (h *fakeHost) setEmitErr(err error) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.emitErr = err
 }
 
 func (h *fakeHost) emittedMsgs() []nodestore.MessageInterface {
@@ -56,6 +67,7 @@ func (h *fakeHost) NodeEnv(wf, nodeID, name string) (interface{}, bool) { return
 func (h *fakeHost) ResolvedContextStore() nodebase.ContextStore         { return nil }
 func (h *fakeHost) LoadTLSConfig(wf, ref string) (*tls.Config, error)   { return nil, nil }
 func (h *fakeHost) FileRootPath() string                                { return "" }
+func (h *fakeHost) FileAccessMode() nodebase.FileAccessMode             { return nodebase.FileAccessUnrestricted }
 func (h *fakeHost) ExecAllowed() bool                                   { return false }
 func (h *fakeHost) SharedHTTPRouter() nodebase.HTTPRouter               { return nil }
 func (h *fakeHost) HTTPAuthFunc() func(r *http.Request) (string, bool)  { return nil }
@@ -141,6 +153,30 @@ func TestTailCustomSeparator(t *testing.T) {
 	emitted := host.emittedMsgs()
 	if emitted[0].GetPayload() != "a" || emitted[1].GetPayload() != "b" {
 		t.Fatalf("custom separator wrong: %v %v", emitted[0].GetPayload(), emitted[1].GetPayload())
+	}
+}
+
+func TestTailRetriesAfterEmitRejection(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "log.txt")
+	_ = os.WriteFile(path, []byte("old\n"), 0644)
+	host := &fakeHost{}
+	n := newNode(&TailConfig{Filename: path, Interval: 0.02}, host)
+	defer func() { _ = n.Stop() }()
+	if _, err := n.Execute(context.Background(), nodestore.NewMessage()); err != nil {
+		t.Fatalf("execute failed: %v", err)
+	}
+	host.setEmitErr(errors.New("backpressure"))
+	f, _ := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0644)
+	_, _ = f.WriteString("retry-me\n")
+	_ = f.Close()
+	time.Sleep(70 * time.Millisecond)
+	if len(host.emittedMsgs()) != 0 {
+		t.Fatal("rejected emission should not be recorded")
+	}
+	host.setEmitErr(nil)
+	waitFor(t, func() bool { return len(host.emittedMsgs()) == 1 }, "retried tail emission")
+	if host.emittedMsgs()[0].GetPayload() != "retry-me" {
+		t.Fatalf("retried payload wrong: %v", host.emittedMsgs()[0].GetPayload())
 	}
 }
 

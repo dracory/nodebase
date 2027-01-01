@@ -30,8 +30,10 @@ imports a concrete engine.
 - `NodeHost` — the ~20-method runtime seam executors call: emission
   (`Emit`, `EmitEvent`, `InjectMessage`, `ResolveResponse`,
   `DiscardPending`), run state (`GetOrCreateNodeState`), host services
-  (`HTTPRouter`, `FileRoot`, `ResolvedContextStore`, `NodeEnv`,
-  `LoadTLSConfig`, `RunContext`, `RunningFlow`), and lifecycle.
+  (`HTTPRouter`, filesystem policy/`FileRoot`, `ResolvedContextStore`,
+  `NodeEnv`, `LoadTLSConfig`, `RunContext`, `RunningFlow`), and lifecycle.
+  Local filesystem nodes fail closed unless the host configures a root or
+  explicitly opts into unrestricted access.
 - `NodeFactory(node, host)` — construction signature; the engine
   passes itself in as the host.
 - Optional capability interfaces a runner may check: `PortRouter`,

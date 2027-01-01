@@ -155,19 +155,33 @@ type FsInNode struct {
 // returned payload is a status message (like watch); file messages
 // flow through host.emit as polls find them.
 func (n *FsInNode) Execute(ctx context.Context, input nodestore.MessageInterface) (nodestore.MessageInterface, error) {
+	mode := nodebase.ResolveFileAccessMode(n.host)
+	if mode == nodebase.FileAccessDisabled {
+		if scheme, _, _, err := nodebase.ParseFsLocator(n.config.Location); err == nil && scheme != "file" {
+			return nil, fmt.Errorf("fsIn: %w", nodebase.ErrFilesystemAccessDisabled)
+		}
+	}
 	fsys, dir, err := nodebase.OpenFs(n.config.Location, n.credentials())
 	if err != nil {
 		return nil, fmt.Errorf("fsIn: %w", err)
 	}
-	// Local locators honour the FileRoot sandbox like file/fileIn;
-	// remote locators are inherently outside it.
-	if _, local := fsys.(nodebase.LocalFs); local && n.host != nil && n.host.FileRootPath() != "" {
-		resolved, err := nodebase.ResolveFilePath(n.host.FileRootPath(), dir)
+	// Local locators honour the host filesystem access policy like
+	// file/fileIn. Remote locators cannot be confined to a local root, but
+	// the default disabled posture still denies them explicitly.
+	if _, local := fsys.(nodebase.LocalFs); local {
+		root := ""
+		if n.host != nil {
+			root = n.host.FileRootPath()
+		}
+		resolved, err := nodebase.ResolveFilePathWithMode(mode, root, dir)
 		if err != nil {
 			_ = fsys.Close()
 			return nil, fmt.Errorf("fsIn: %w", err)
 		}
 		dir = resolved
+	} else if mode == nodebase.FileAccessDisabled {
+		_ = fsys.Close()
+		return nil, fmt.Errorf("fsIn: %w", nodebase.ErrFilesystemAccessDisabled)
 	}
 	interval := n.config.Interval
 	if interval <= 0 {
@@ -272,11 +286,24 @@ func (n *FsInNode) emitFile(fullPath string, e nodebase.FsEntry) {
 		"filesize": e.Size,
 		"location": n.config.Location,
 	}).SetTimestamp(time.Now())
+	readPath := fullPath
+	if _, local := fsys.(nodebase.LocalFs); local {
+		resolved, err := nodebase.ResolveFilePathForHost(n.host, fullPath)
+		if err != nil {
+			n.host.EmitEvent(n.workflowID, n.GetID(), "fsIn", "warn",
+				fmt.Sprintf("fsIn read of %q failed: %v", fullPath, err))
+			n.mu.Lock()
+			delete(n.seen, e.Name)
+			n.mu.Unlock()
+			return
+		}
+		readPath = resolved
+	}
 	switch n.config.Format {
 	case "path":
 		payload.SetPayload(fullPath)
 	default:
-		raw, err := fsys.ReadFile(fullPath)
+		raw, err := fsys.ReadFile(readPath)
 		if err != nil {
 			n.host.EmitEvent(n.workflowID, n.GetID(), "fsIn", "warn",
 				fmt.Sprintf("fsIn read of %q failed: %v", fullPath, err))
@@ -296,6 +323,11 @@ func (n *FsInNode) emitFile(fullPath string, e nodebase.FsEntry) {
 	if err := n.host.Emit(n.workflowID, n.GetID(), payload, nil); err != nil {
 		n.host.EmitEvent(n.workflowID, n.GetID(), "fsIn", "warn",
 			fmt.Sprintf("fsIn emit of %q failed: %v", fullPath, err))
+		// Emit admission is transient engine backpressure. Keep the file
+		// unseen so the next poll retries instead of dropping the record.
+		n.mu.Lock()
+		delete(n.seen, e.Name)
+		n.mu.Unlock()
 		return
 	}
 	if n.config.Delete {

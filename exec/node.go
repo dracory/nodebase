@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"github.com/dracory/nodebase"
 	nodestore "github.com/dracory/nodestore"
-	"io"
 	"os"
 	oexec "os/exec"
 	"regexp"
@@ -392,6 +391,59 @@ func (n *ExecNode) executeBuffered(ctx context.Context, input nodestore.MessageI
 	return out, nil
 }
 
+// spawnChunkQueue decouples pipe collection from host delivery. The
+// collector must keep draining pipe bytes even when a host Emit is slow;
+// otherwise the post-exit drain deadline can mistake downstream
+// backpressure for an inherited descriptor and discard trailing output.
+type spawnChunkQueue struct {
+	mu     sync.Mutex
+	cond   *sync.Cond
+	chunks [][]byte
+	closed bool
+}
+
+func newSpawnChunkQueue() *spawnChunkQueue {
+	q := &spawnChunkQueue{}
+	q.cond = sync.NewCond(&q.mu)
+	return q
+}
+
+func (q *spawnChunkQueue) push(chunk []byte) {
+	q.mu.Lock()
+	if !q.closed {
+		q.chunks = append(q.chunks, chunk)
+		q.cond.Signal()
+	}
+	q.mu.Unlock()
+}
+
+func (q *spawnChunkQueue) close() {
+	q.mu.Lock()
+	q.closed = true
+	q.cond.Broadcast()
+	q.mu.Unlock()
+}
+
+func (q *spawnChunkQueue) pop() ([]byte, bool) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for len(q.chunks) == 0 && !q.closed {
+		q.cond.Wait()
+	}
+	if len(q.chunks) == 0 {
+		return nil, false
+	}
+	chunk := q.chunks[0]
+	q.chunks[0] = nil
+	q.chunks = q.chunks[1:]
+	return chunk, true
+}
+
+// spawnOutputDrainTimeout bounds how long completion waits for stdout
+// and stderr to close after the direct child exits. It protects flows
+// from inherited descriptors while preserving ordinary trailing output.
+const spawnOutputDrainTimeout = time.Second
+
 // executeSpawn is Node-RED's spawn() path: start the process, stream
 // every stdout chunk to output_1 and stderr chunk to output_2 as a
 // clone of the input message, then emit the exit object on output_3
@@ -403,17 +455,31 @@ func (n *ExecNode) executeSpawn(input nodestore.MessageInterface, st *execState,
 		return nil, errors.New("exec node requires a command")
 	}
 	cmd := oexec.Command(tokens[0], tokens[1:]...)
-	stdout, err := cmd.StdoutPipe()
+	stdout, stdoutW, err := os.Pipe()
 	if err != nil {
 		return nil, err
 	}
-	stderr, err := cmd.StderrPipe()
+	stderr, stderrW, err := os.Pipe()
 	if err != nil {
+		_ = stdout.Close()
+		_ = stdoutW.Close()
 		return nil, err
 	}
+	cmd.Stdout = stdoutW
+	cmd.Stderr = stderrW
 	if err := cmd.Start(); err != nil {
+		_ = stdout.Close()
+		_ = stdoutW.Close()
+		_ = stderr.Close()
+		_ = stderrW.Close()
 		return nil, fmt.Errorf("exec failed: %w", err)
 	}
+	// The parent copies of the write ends must close after Start so the
+	// readers see EOF when the direct child exits. Because these pipes are
+	// owned by the node rather than os/exec, Wait never closes the read
+	// ends underneath active readers.
+	_ = stdoutW.Close()
+	_ = stderrW.Close()
 	st.add(cmd)
 	pid := cmd.Process.Pid
 
@@ -423,31 +489,79 @@ func (n *ExecNode) executeSpawn(input nodestore.MessageInterface, st *execState,
 		})
 	}
 
-	stream := func(r io.Reader, port string) {
+	collect := func(r *os.File, q *spawnChunkQueue) {
+		defer func() { _ = r.Close() }()
+		defer q.close()
 		buf := make([]byte, 64*1024)
 		for {
 			nr, err := r.Read(buf)
 			if nr > 0 {
-				chunk := nodebase.ClonePayload(input)
-				if chunk != nil {
-					chunk.SetPayload(string(buf[:nr]))
-					_ = n.host.Emit(n.workflowID, n.GetID(), chunk, []string{port})
-				}
+				chunk := append([]byte(nil), buf[:nr]...)
+				q.push(chunk)
 			}
 			if err != nil {
 				return
 			}
 		}
 	}
-	var wg sync.WaitGroup
-	wg.Add(2)
-	go func() { defer wg.Done(); stream(stdout, "output_1") }()
-	go func() { defer wg.Done(); stream(stderr, "output_2") }()
+	deliver := func(q *spawnChunkQueue, port string) {
+		for {
+			data, ok := q.pop()
+			if !ok {
+				return
+			}
+			chunk := nodebase.ClonePayload(input)
+			if chunk != nil {
+				chunk.SetPayload(string(data))
+				_ = n.host.Emit(n.workflowID, n.GetID(), chunk, []string{port})
+			}
+		}
+	}
+	stdoutQ := newSpawnChunkQueue()
+	stderrQ := newSpawnChunkQueue()
+	var collectWG sync.WaitGroup
+	collectWG.Add(2)
+	go func() { defer collectWG.Done(); collect(stdout, stdoutQ) }()
+	go func() { defer collectWG.Done(); collect(stderr, stderrQ) }()
+	var deliverWG sync.WaitGroup
+	deliverWG.Add(2)
+	go func() { defer deliverWG.Done(); deliver(stdoutQ, "output_1") }()
+	go func() { defer deliverWG.Done(); deliver(stderrQ, "output_2") }()
 
 	go func() {
+		// Reap and unregister the direct child independently of pipe EOF:
+		// descendants may inherit stdout/stderr and keep them open after
+		// the command exits. Completion still follows the drained output,
+		// but only for a bounded post-exit drain window.
 		_ = cmd.Wait()
-		wg.Wait()
 		st.remove(pid)
+		drained := make(chan struct{})
+		go func() {
+			collectWG.Wait()
+			close(drained)
+		}()
+		select {
+		case <-drained:
+		case <-time.After(spawnOutputDrainTimeout):
+			// Closing a file does not reliably interrupt an already-blocked
+			// Read on every platform; a past deadline does on pollable pipes.
+			past := time.Now().Add(-time.Second)
+			if err := stdout.SetReadDeadline(past); err != nil {
+				_ = stdout.Close()
+			}
+			if err := stderr.SetReadDeadline(past); err != nil {
+				_ = stderr.Close()
+			}
+			// Completion is bounded even on platforms where neither operation
+			// interrupts the collector. Already-collected chunks still drain;
+			// any late push after closure is dropped.
+			stdoutQ.close()
+			stderrQ.close()
+		}
+		// The return code follows every collected chunk. Host backpressure can
+		// delay completion, but it can no longer make the pipe deadline drop
+		// bytes the command already wrote.
+		deliverWG.Wait()
 
 		code, signal := exitCodeAndSignal(cmd.ProcessState)
 		rc := nodebase.ClonePayload(input)

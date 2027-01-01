@@ -18,7 +18,9 @@ import (
 	"testing"
 
 	"github.com/carlos7ags/folio/reader"
+	"github.com/dracory/nodebase"
 	"github.com/dracory/nodebase/fsout"
+	"github.com/dracory/nodebase/internal/testhost"
 	nodestore "github.com/dracory/nodestore"
 )
 
@@ -123,7 +125,7 @@ func TestOutputFeedsFsOutNode(t *testing.T) {
 	writer := fsout.NewFsOutNode(
 		nodestore.NewNode("out1", "fsOut").SetWorkflowID("wf"),
 		&fsout.FsOutConfig{Location: dir, FilenameType: "msg", OverwriteFile: "true"},
-		nil,
+		testhost.New(nodebase.FileAccessUnrestricted, ""),
 	)
 	writtenMsg, err := writer.Execute(context.Background(), out)
 	if err != nil {

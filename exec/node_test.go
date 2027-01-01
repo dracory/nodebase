@@ -8,8 +8,12 @@ package exec
 import (
 	"context"
 	"crypto/tls"
+	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -47,6 +51,22 @@ func (h *fakeHost) Emit(wf, nodeID string, p nodestore.MessageInterface, ports [
 	h.mu.Unlock()
 	return nil
 }
+
+type blockingEmitHost struct {
+	*fakeHost
+	block chan struct{}
+	once  sync.Once
+}
+
+func (h *blockingEmitHost) Emit(wf, nodeID string, p nodestore.MessageInterface, ports []string) error {
+	for _, port := range ports {
+		if port == "output_1" {
+			h.once.Do(func() { <-h.block })
+		}
+	}
+	return h.fakeHost.Emit(wf, nodeID, p, ports)
+}
+
 func (h *fakeHost) EmitEvent(wf, nodeID, name, level, message string) {}
 func (h *fakeHost) InjectMessage(wf, from string, p nodestore.MessageInterface) (string, chan nodestore.MessageInterface, error) {
 	return "", nil, nil
@@ -224,6 +244,118 @@ func TestExecSpawnStreamsAndReportsCode(t *testing.T) {
 	e3 := h.emits["output_3"]
 	if e3 == nil || len(e3) == 0 {
 		t.Fatalf("output_3 emit missing: %v", h.emits)
+	}
+	p, ok := e3[0].GetPayload().(map[string]interface{})
+	if !ok || p["code"] != 0 {
+		t.Fatalf("output_3 payload wrong: %v", e3)
+	}
+}
+
+func TestExecSpawnHelperProcess(t *testing.T) {
+	for _, arg := range os.Args {
+		if arg == "exec-helper" {
+			_, _ = os.Stdout.WriteString(strings.Repeat("hi\n", 40000))
+			os.Exit(0)
+		}
+	}
+}
+
+func TestExecSpawnDrainsTrailingOutputBeforeClose(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.ContainsAny(exe, " \t\"") {
+		t.Skip("test executable path cannot be represented by the spawn splitter")
+	}
+	h := newFakeHost(true)
+	command := exe + " -test.run=^TestExecSpawnHelperProcess$ -- exec-helper"
+	n := NewExecNode(nodestore.NewNode("e1", "exec"), &ExecConfig{Command: command, UseSpawn: true}, h)
+	if _, err := n.Execute(context.Background(), nodestore.NewMessage()); err != nil {
+		t.Fatalf("spawn failed: %v", err)
+	}
+	select {
+	case <-h.done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("spawn close event never reached output_3")
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	var stdout strings.Builder
+	for _, m := range h.emits["output_1"] {
+		stdout.WriteString(m.GetPayload().(string))
+	}
+	if got, want := stdout.Len(), len(strings.Repeat("hi\n", 40000)); got != want {
+		t.Fatalf("drained stdout length = %d, want %d", got, want)
+	}
+}
+
+func TestExecSpawnBackpressureDoesNotDropTrailingOutput(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell")
+	}
+	base := newFakeHost(true)
+	h := &blockingEmitHost{fakeHost: base, block: make(chan struct{})}
+	command := `sh -c "printf first; sleep 0.1; printf final"`
+	n := NewExecNode(nodestore.NewNode("e1", "exec"), &ExecConfig{Command: command, UseSpawn: true}, h)
+	if _, err := n.Execute(context.Background(), nodestore.NewMessage()); err != nil {
+		t.Fatalf("spawn failed: %v", err)
+	}
+	time.AfterFunc(1200*time.Millisecond, func() { close(h.block) })
+	select {
+	case <-base.done:
+	case <-time.After(4 * time.Second):
+		t.Fatal("spawn close event never reached output_3")
+	}
+	base.mu.Lock()
+	defer base.mu.Unlock()
+	var stdout strings.Builder
+	for _, m := range base.emits["output_1"] {
+		stdout.WriteString(m.GetPayload().(string))
+	}
+	if stdout.String() != "firstfinal" {
+		t.Fatalf("backpressured stdout = %q, want %q", stdout.String(), "firstfinal")
+	}
+}
+
+func TestExecSpawnReapsWhenWorkerKeepsPipeOpen(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell background worker")
+	}
+	pidFile := filepath.Join(t.TempDir(), "worker.pid")
+	if strings.ContainsAny(pidFile, " \t\"") {
+		t.Skip("pid file path cannot be represented by the spawn splitter")
+	}
+	h := newFakeHost(true)
+	command := fmt.Sprintf(`sh -c "echo hi; sleep 30 & echo $! > %s; exit 0"`, pidFile)
+	n := NewExecNode(nodestore.NewNode("e1", "exec"), &ExecConfig{Command: command, UseSpawn: true}, h)
+	if _, err := n.Execute(context.Background(), nodestore.NewMessage()); err != nil {
+		t.Fatalf("spawn failed: %v", err)
+	}
+	defer func() {
+		pidBytes, err := os.ReadFile(pidFile)
+		if err != nil {
+			return
+		}
+		pid, err := strconv.Atoi(strings.TrimSpace(string(pidBytes)))
+		if err != nil {
+			return
+		}
+		if proc, err := os.FindProcess(pid); err == nil {
+			_ = proc.Kill()
+		}
+	}()
+
+	select {
+	case <-h.done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("completion waited for the background worker to close stdout")
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	e3 := h.emits["output_3"]
+	if len(e3) == 0 {
+		t.Fatal("output_3 emit missing")
 	}
 	p, ok := e3[0].GetPayload().(map[string]interface{})
 	if !ok || p["code"] != 0 {

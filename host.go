@@ -85,8 +85,10 @@ type NodeHost interface {
 	// dial.
 	LoadTLSConfig(workflowID, ref string) (*tls.Config, error)
 
-	// FileRootPath returns the root directory file nodes are
-	// restricted to. Empty means unrestricted.
+	// FileRootPath returns the root directory file nodes are restricted
+	// to when filesystem access is confined. Empty means filesystem access
+	// is disabled unless the host separately implements FileAccessMode()
+	// and explicitly returns FileAccessUnrestricted.
 	FileRootPath() string
 
 	// ExecAllowed reports whether the exec node may run arbitrary

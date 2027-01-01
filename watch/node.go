@@ -158,13 +158,9 @@ func (n *WatchNode) Execute(ctx context.Context, input nodestore.MessageInterfac
 	if len(specs) == 0 {
 		return nil, fmt.Errorf("watch requires a filename to watch")
 	}
-	var root string
-	if n.host != nil {
-		root = n.host.FileRootPath()
-	}
 	resolved := make([]string, 0, len(specs))
 	for _, s := range specs {
-		p, err := nodebase.ResolveFilePath(root, s)
+		p, err := nodebase.ResolveFilePathForHost(n.host, s)
 		if err != nil {
 			return nil, fmt.Errorf("watch: %w", err)
 		}
@@ -188,21 +184,27 @@ func (n *WatchNode) loop(ctx context.Context, specs []string, snap map[string]wa
 		select {
 		case <-ticker.C:
 			next := n.snapshotSpecs(specs)
+			failed := false
 			for p, cur := range next {
 				prev, ok := snap[p]
 				switch {
 				case !ok:
-					n.emitChange(p, "added", cur)
+					failed = !n.emitChange(p, "added", cur) || failed
 				case !prev.modTime.Equal(cur.modTime) || prev.size != cur.size:
-					n.emitChange(p, "changed", cur)
+					failed = !n.emitChange(p, "changed", cur) || failed
 				}
 			}
 			for p := range snap {
 				if _, ok := next[p]; !ok {
-					n.emitChange(p, "removed", watchEntry{})
+					failed = !n.emitChange(p, "removed", watchEntry{}) || failed
 				}
 			}
-			snap = next
+			// Advance the baseline only after every diff record was accepted.
+			// A rejected emission retries on the next tick rather than being
+			// silently dropped by engine backpressure.
+			if !failed {
+				snap = next
+			}
 		case <-n.stopCh:
 			return
 		case <-ctx.Done():
@@ -214,7 +216,7 @@ func (n *WatchNode) loop(ctx context.Context, specs []string, snap map[string]wa
 // emitChange pushes one change message downstream. Data carries the
 // path; Metadata carries filename/event/kind/size (Node-RED emits the
 // filename in the payload — kept here for parity).
-func (n *WatchNode) emitChange(path, event string, e watchEntry) {
+func (n *WatchNode) emitChange(path, event string, e watchEntry) bool {
 	kind := "file"
 	if e.isDir {
 		kind = "directory"
@@ -225,7 +227,7 @@ func (n *WatchNode) emitChange(path, event string, e watchEntry) {
 		"type":     kind,
 		"filesize": e.size,
 	}).SetTimestamp(time.Now())
-	_ = n.host.Emit(n.workflowID, n.GetID(), payload, nil)
+	return n.host.Emit(n.workflowID, n.GetID(), payload, nil) == nil
 }
 
 // snapshotSpecs merges the path→entry maps of every spec, expanding

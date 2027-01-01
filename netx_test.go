@@ -15,8 +15,10 @@ import (
 // stubHost is the minimal NodeHost for root-package seam tests —
 // shared by netx_test.go, tls_test.go and queue_test.go.
 type stubHost struct {
-	env   map[string]interface{}
-	store ContextStore
+	env      map[string]interface{}
+	store    ContextStore
+	fileRoot string
+	fileMode FileAccessMode
 }
 
 func (h *stubHost) Emit(wf, nodeID string, p nodestore.MessageInterface, ports []string) error {
@@ -44,7 +46,8 @@ func (h *stubHost) NodeEnv(wf, nodeID, name string) (interface{}, bool) {
 }
 func (h *stubHost) ResolvedContextStore() ContextStore                 { return h.store }
 func (h *stubHost) LoadTLSConfig(wf, ref string) (*tls.Config, error)  { return nil, nil }
-func (h *stubHost) FileRootPath() string                               { return "" }
+func (h *stubHost) FileRootPath() string                               { return h.fileRoot }
+func (h *stubHost) FileAccessMode() FileAccessMode                     { return h.fileMode }
 func (h *stubHost) ExecAllowed() bool                                  { return false }
 func (h *stubHost) SharedHTTPRouter() HTTPRouter                       { return nil }
 func (h *stubHost) HTTPAuthFunc() func(r *http.Request) (string, bool) { return nil }

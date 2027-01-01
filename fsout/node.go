@@ -8,7 +8,10 @@ import (
 	"github.com/dracory/nodebase"
 	nodestore "github.com/dracory/nodestore"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 )
 
 //go:embed editor.html
@@ -156,6 +159,12 @@ type FsOutNode struct {
 // Execute resolves the target, writes via tmp+rename, and stamps the
 // resolved locator path into Metadata["filename"].
 func (n *FsOutNode) Execute(ctx context.Context, input nodestore.MessageInterface) (nodestore.MessageInterface, error) {
+	mode := nodebase.ResolveFileAccessMode(n.host)
+	if mode == nodebase.FileAccessDisabled {
+		if scheme, _, _, err := nodebase.ParseFsLocator(n.config.Location); err == nil && scheme != "file" {
+			return nil, fmt.Errorf("fsOut: %w", nodebase.ErrFilesystemAccessDisabled)
+		}
+	}
 	name, err := nodebase.FileFilenameValue(n.config.Filename, n.config.FilenameType, input, n.host, n.GetWorkflowID())
 	if err != nil {
 		return nil, fmt.Errorf("fsOut: %w", err)
@@ -175,14 +184,22 @@ func (n *FsOutNode) Execute(ctx context.Context, input nodestore.MessageInterfac
 		return nil, fmt.Errorf("fsOut: %w", err)
 	}
 	defer func() { _ = fsys.Close() }()
-	// Local locators honour the FileRoot sandbox like file/fileIn;
-	// remote locators are inherently outside it.
-	if _, local := fsys.(nodebase.LocalFs); local && n.host != nil && n.host.FileRootPath() != "" {
-		resolved, err := nodebase.ResolveFilePath(n.host.FileRootPath(), dir)
+	// Local locators honour the host filesystem access policy like
+	// file/fileIn. Remote locators cannot be confined to a local root, but
+	// the default disabled posture still denies them explicitly.
+	_, isLocal := fsys.(nodebase.LocalFs)
+	root := ""
+	if n.host != nil {
+		root = n.host.FileRootPath()
+	}
+	if isLocal {
+		resolved, err := nodebase.ResolveFilePathWithMode(mode, root, dir)
 		if err != nil {
 			return nil, fmt.Errorf("fsOut: %w", err)
 		}
 		dir = resolved
+	} else if mode == nodebase.FileAccessDisabled {
+		return nil, fmt.Errorf("fsOut: %w", nodebase.ErrFilesystemAccessDisabled)
 	}
 
 	if n.config.CreateDir {
@@ -200,32 +217,98 @@ func (n *FsOutNode) Execute(ctx context.Context, input nodestore.MessageInterfac
 	}
 
 	final := fsys.Join(dir, name)
+	if isLocal && mode == nodebase.FileAccessConfined {
+		resolved, err := nodebase.ResolveFilePathWithMode(mode, root, final)
+		if err != nil {
+			return nil, fmt.Errorf("fsOut: %w", err)
+		}
+		if n.config.OverwriteFile == "false" {
+			// Append follows an in-root symlink to its validated target.
+			// Overwrite/delete operate on the requested entry instead:
+			// rename/unlink must replace the symlink itself rather than
+			// destroy the target's contents.
+			final = resolved
+		}
+	}
 	if n.config.OverwriteFile == "false" {
 		if err := fsys.AppendFile(final, content); err != nil {
 			return nil, fmt.Errorf("fsOut append failed: %w", err)
 		}
 	} else {
-		if n.config.OverwriteFile == "delete" {
+		if n.config.OverwriteFile == "delete" && !(isLocal && mode == nodebase.FileAccessConfined) {
 			if err := fsys.Remove(final); err != nil {
 				return nil, fmt.Errorf("fsOut delete failed: %w", err)
 			}
 		}
-		// Atomic-ish publish: write a tmp sibling then rename so a
-		// consumer never sees a truncated file. FTP rename is not
-		// atomic (documented) but never yields a partial final file.
-		tmp := final + ".tmp"
-		if err := fsys.WriteFile(tmp, content); err != nil {
-			return nil, fmt.Errorf("fsOut write failed: %w", err)
-		}
-		if err := fsys.Rename(tmp, final); err != nil {
-			_ = fsys.Remove(tmp)
-			return nil, fmt.Errorf("fsOut commit failed: %w", err)
+		if isLocal && mode == nodebase.FileAccessConfined {
+			// The temporary file is opened O_EXCL, so a pre-existing
+			// symlink cannot redirect the write outside the root.
+			if err := writeLocalAtomic(final, content, n.config.OverwriteFile == "delete"); err != nil {
+				return nil, fmt.Errorf("fsOut write failed: %w", err)
+			}
+		} else {
+			// Atomic-ish publish: write a tmp sibling then rename so a
+			// consumer never sees a truncated file. FTP rename is not
+			// atomic (documented) but never yields a partial final file.
+			tmp := final + ".tmp"
+			if err := fsys.WriteFile(tmp, content); err != nil {
+				return nil, fmt.Errorf("fsOut write failed: %w", err)
+			}
+			if err := fsys.Rename(tmp, final); err != nil {
+				_ = fsys.Remove(tmp)
+				return nil, fmt.Errorf("fsOut commit failed: %w", err)
+			}
 		}
 	}
 
 	metadata := nodebase.CloneMetadata(input)
 	metadata["filename"] = final
 	return nodestore.NewMessage().SetPayload(input.GetPayload()).SetMetadata(metadata).SetTimestamp(input.GetTimestamp()), nil
+}
+
+var localTempCounter atomic.Uint64
+
+// writeLocalAtomic stages the complete replacement before any requested
+// delete. The temporary component is short and opened O_EXCL with mode
+// 0644, so restrictive process umasks still apply and long output names
+// do not overflow the filesystem component limit.
+func writeLocalAtomic(final string, content []byte, deleteFirst bool) error {
+	dir := filepath.Dir(final)
+	var tmp string
+	var tmpFile *os.File
+	for range 100 {
+		tmp = filepath.Join(dir, "."+localTempName())
+		f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
+		if err != nil {
+			if os.IsExist(err) {
+				continue
+			}
+			return err
+		}
+		tmpFile = f
+		break
+	}
+	if tmpFile == nil {
+		return fmt.Errorf("cannot allocate temporary output file")
+	}
+	defer func() { _ = os.Remove(tmp) }()
+	if _, err := tmpFile.Write(content); err != nil {
+		_ = tmpFile.Close()
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		return err
+	}
+	if deleteFirst {
+		if err := os.Remove(final); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	return os.Rename(tmp, final)
+}
+
+func localTempName() string {
+	return fmt.Sprintf("tmp-%x-%x", os.Getpid(), localTempCounter.Add(1))
 }
 
 // baseName reduces a message-supplied filename to its last path
