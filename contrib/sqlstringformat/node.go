@@ -3,6 +3,7 @@ package sqlstringformat
 import (
 	"context"
 	_ "embed"
+	"strconv"
 	"strings"
 
 	"github.com/dracory/nodebase"
@@ -145,19 +146,66 @@ func splitVars(vars string) []string {
 	return out
 }
 
-// resolvePath walks a dotted msg property path ("payload.foo.bar");
+// resolvePath walks a msg property path ("payload.foo[0].bar");
 // missing segments resolve to nil like JS undefined → SQL NULL.
 func resolvePath(view map[string]any, path string) any {
 	cur := any(view)
-	for _, seg := range strings.Split(path, ".") {
-		m, ok := cur.(map[string]any)
-		if !ok {
-			return nil
-		}
-		cur, ok = m[seg]
-		if !ok {
+	for _, seg := range pathSegments(path) {
+		switch container := cur.(type) {
+		case map[string]any:
+			var ok bool
+			cur, ok = container[seg]
+			if !ok {
+				return nil
+			}
+		case []any:
+			index, err := strconv.Atoi(seg)
+			if err != nil || index < 0 || index >= len(container) {
+				return nil
+			}
+			cur = container[index]
+		default:
 			return nil
 		}
 	}
 	return cur
+}
+
+// pathSegments splits the JavaScript property syntax accepted by the
+// original eval-based node: dotted names plus numeric or quoted brackets.
+func pathSegments(path string) []string {
+	var out []string
+	for i := 0; i < len(path); {
+		if path[i] == '.' {
+			i++
+			continue
+		}
+		if path[i] == '[' {
+			end := strings.IndexByte(path[i:], ']')
+			if end < 0 {
+				return out
+			}
+			part := strings.TrimSpace(path[i+1 : i+end])
+			if len(part) >= 2 {
+				quote := part[0]
+				if (quote == '\'' || quote == '"') && part[len(part)-1] == quote {
+					part = part[1 : len(part)-1]
+				}
+			}
+			if part != "" {
+				out = append(out, part)
+			}
+			i += end + 1
+			continue
+		}
+		end := i
+		for end < len(path) && path[end] != '.' && path[end] != '[' {
+			end++
+		}
+		if part := strings.TrimSpace(path[i:end]); part != "" {
+			out = append(out, part)
+		}
+		i = end
+	}
+	return out
 }

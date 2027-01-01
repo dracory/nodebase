@@ -90,3 +90,13 @@ func TestSchemaQueryUsesSQLCodeEditor(t *testing.T) {
 		t.Fatalf("query code editor should use SQL highlighting, got %#v", query["codeMode"])
 	}
 }
+
+func TestResolvePathIndexesArrays(t *testing.T) {
+	view := map[string]any{"payload": []any{map[string]any{"id": 42}}}
+	if got := resolvePath(view, "payload[0].id"); got != 42 {
+		t.Fatalf("indexed path resolved to %#v", got)
+	}
+	if got := resolvePath(view, "payload[1].id"); got != nil {
+		t.Fatalf("out-of-range index resolved to %#v", got)
+	}
+}
