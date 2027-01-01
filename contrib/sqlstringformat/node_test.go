@@ -92,7 +92,7 @@ func TestSchemaQueryUsesSQLCodeEditor(t *testing.T) {
 }
 
 func TestResolvePathIndexesArrays(t *testing.T) {
-	view := map[string]any{"payload": []any{map[string]any{"id": 42}}}
+	view := map[string]any{"payload": []map[string]any{{"id": 42}}}
 	if got := resolvePath(view, "payload[0].id"); got != 42 {
 		t.Fatalf("indexed path resolved to %#v", got)
 	}

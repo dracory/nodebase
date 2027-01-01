@@ -410,6 +410,11 @@ func normalizeMySQLCharsetList(raw string) (string, error) {
 	out := make([]string, 0, len(parts))
 	for _, part := range parts {
 		part = strings.ToLower(strings.TrimSpace(part))
+		// Node-RED configs sometimes carry a collation (utf8mb4_unicode_ci)
+		// in the charset field; the driver wants the charset name.
+		if strings.Count(part, "_") >= 2 {
+			part = strings.SplitN(part, "_", 2)[0]
+		}
 		if part == "" {
 			return "", fmt.Errorf("mysql: charset list %q contains an empty entry", raw)
 		}
@@ -461,11 +466,79 @@ func bindArgs(payload any) ([]any, map[string]any) {
 }
 
 // expandNamedParams replaces :key placeholders with escaped literals,
-// mirroring the contrib's customQueryFormat.
+// mirroring the contrib's customQueryFormat. Scanning is lexical so names
+// inside strings, quoted identifiers, and comments remain text.
 func expandNamedParams(query string, values map[string]any) string {
 	var b strings.Builder
+	state := byte(0) // 0 normal, '\'', '"', '`', line comment 'l', block comment 'b'
 	for i := 0; i < len(query); i++ {
-		if query[i] == ':' && i+1 < len(query) && isIdentStart(query[i+1]) {
+		c := query[i]
+		var next byte
+		if i+1 < len(query) {
+			next = query[i+1]
+		}
+		switch state {
+		case '\'':
+			b.WriteByte(c)
+			if c == '\\' && i+1 < len(query) {
+				i++
+				b.WriteByte(query[i])
+			} else if c == '\'' {
+				state = 0
+			}
+			continue
+		case '"':
+			b.WriteByte(c)
+			if c == '\\' && i+1 < len(query) {
+				i++
+				b.WriteByte(query[i])
+			} else if c == '"' {
+				state = 0
+			}
+			continue
+		case '`':
+			b.WriteByte(c)
+			if c == '`' {
+				state = 0
+			}
+			continue
+		case 'l':
+			b.WriteByte(c)
+			if c == '\n' {
+				state = 0
+			}
+			continue
+		case 'b':
+			b.WriteByte(c)
+			if c == '*' && next == '/' {
+				i++
+				b.WriteByte(query[i])
+				state = 0
+			}
+			continue
+		}
+
+		if c == '\'' || c == '"' || c == '`' {
+			state = c
+			b.WriteByte(c)
+			continue
+		}
+		if c == '-' && next == '-' && i+2 < len(query) && (query[i+2] == ' ' || query[i+2] == '\t' || query[i+2] == '\n' || query[i+2] == '\r') {
+			state = 'l'
+			b.WriteByte(c)
+			continue
+		}
+		if c == '#' {
+			state = 'l'
+			b.WriteByte(c)
+			continue
+		}
+		if c == '/' && next == '*' {
+			state = 'b'
+			b.WriteByte(c)
+			continue
+		}
+		if c == ':' && i+1 < len(query) && isIdentStart(query[i+1]) {
 			j := i + 1
 			for j < len(query) && isIdentChar(query[j]) {
 				j++
@@ -479,7 +552,7 @@ func expandNamedParams(query string, values map[string]any) string {
 			i = j - 1
 			continue
 		}
-		b.WriteByte(query[i])
+		b.WriteByte(c)
 	}
 	return b.String()
 }
@@ -490,6 +563,9 @@ func isIdentStart(c byte) bool {
 func isIdentChar(c byte) bool { return isIdentStart(c) || (c >= '0' && c <= '9') }
 
 // escapeValue renders a bind value as a SQL literal for named params.
+// The escaping mirrors mysql2/sqlstring rather than relying on quote
+// doubling: backslashes and control bytes are significant in MySQL string
+// literals and must not be able to terminate the literal.
 func escapeValue(v any) string {
 	switch t := v.(type) {
 	case nil:
@@ -500,11 +576,102 @@ func escapeValue(v any) string {
 		}
 		return "false"
 	case string:
-		return "'" + strings.ReplaceAll(t, "'", "''") + "'"
+		return escapeMySQLString(t)
 	case float64:
 		return strconv.FormatFloat(t, 'g', -1, 64)
+	case float32:
+		return strconv.FormatFloat(float64(t), 'g', -1, 32)
+	case int:
+		return strconv.Itoa(t)
+	case int64:
+		return strconv.FormatInt(t, 10)
+	case []byte:
+		return "X" + escapeMySQLString(hexEncodeMySQL(t))
+	case []any:
+		parts := make([]string, len(t))
+		for i, item := range t {
+			if nested, ok := item.([]any); ok {
+				parts[i] = "(" + escapeMySQLArray(nested) + ")"
+			} else {
+				parts[i] = escapeValue(item)
+			}
+		}
+		return strings.Join(parts, ", ")
+	case map[string]any:
+		keys := make([]string, 0, len(t))
+		for key := range t {
+			keys = append(keys, key)
+		}
+		sortMySQLKeys(keys)
+		parts := make([]string, 0, len(keys))
+		for _, key := range keys {
+			parts = append(parts, escapeMySQLIdentifier(key)+" = "+escapeValue(t[key]))
+		}
+		return strings.Join(parts, ", ")
 	default:
-		return "'" + strings.ReplaceAll(fmt.Sprint(t), "'", "''") + "'"
+		return escapeMySQLString(fmt.Sprint(t))
+	}
+}
+
+func escapeMySQLArray(values []any) string {
+	parts := make([]string, len(values))
+	for i, item := range values {
+		if nested, ok := item.([]any); ok {
+			parts[i] = "(" + escapeMySQLArray(nested) + ")"
+		} else {
+			parts[i] = escapeValue(item)
+		}
+	}
+	return strings.Join(parts, ", ")
+}
+
+func escapeMySQLString(text string) string {
+	var b strings.Builder
+	b.Grow(len(text) + 2)
+	b.WriteByte('\'')
+	for _, r := range text {
+		switch r {
+		case 0:
+			b.WriteString(`\0`)
+		case '\b':
+			b.WriteString(`\b`)
+		case '\t':
+			b.WriteString(`\t`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\r':
+			b.WriteString(`\r`)
+		case 0x1a:
+			b.WriteString(`\Z`)
+		case '"':
+			b.WriteString(`\"`)
+		case '\'':
+			b.WriteString(`\'`)
+		case '\\':
+			b.WriteString(`\\`)
+		default:
+			b.WriteRune(r)
+		}
+	}
+	b.WriteByte('\'')
+	return b.String()
+}
+
+func hexEncodeMySQL(data []byte) string {
+	const digits = "0123456789abcdef"
+	out := make([]byte, len(data)*2)
+	for i, c := range data {
+		out[i*2] = digits[c>>4]
+		out[i*2+1] = digits[c&0x0f]
+	}
+	return string(out)
+}
+
+func sortMySQLKeys(keys []string) {
+	for i := 1; i < len(keys); i++ {
+		for j := i; j > 0 && keys[j] < keys[j-1]; j-- {
+			keys[j], keys[j-1] = keys[j-1], keys[j]
+		}
 	}
 }
 
@@ -601,6 +768,14 @@ func splitMySQLStatements(query string) []mysqlStatement {
 		}
 		if c == '?' {
 			placeholders++
+			// mysql2 uses ?? as one identifier placeholder, not two value
+			// placeholders. Preserve both bytes in the statement text.
+			if next == '?' {
+				b.WriteByte(c)
+				i++
+				b.WriteByte(query[i])
+				continue
+			}
 		}
 		if c == ';' {
 			text := strings.TrimSpace(b.String())
@@ -1007,20 +1182,17 @@ func expandMySQLListValues(query string, args []any) (string, []any, error) {
 		if argIndex >= len(args) {
 			return "", nil, fmt.Errorf("mysql: query has more positional parameters than supplied values")
 		}
+		if next == '?' {
+			b.WriteString(escapeMySQLIdentifier(args[argIndex]))
+			i++
+			argIndex++
+			continue
+		}
 		value := reflect.ValueOf(args[argIndex])
 		if value.IsValid() && (value.Kind() == reflect.Slice || value.Kind() == reflect.Array) && value.Type().Elem().Kind() != reflect.Uint8 {
-			count := value.Len()
-			if count == 0 {
-				b.WriteString("NULL")
-			} else {
-				for j := 0; j < count; j++ {
-					if j > 0 {
-						b.WriteByte(',')
-					}
-					b.WriteByte('?')
-					expanded = append(expanded, value.Index(j).Interface())
-				}
-			}
+			fragment, values := mysqlListPlaceholderFragment(value)
+			b.WriteString(fragment)
+			expanded = append(expanded, values...)
 		} else {
 			b.WriteByte('?')
 			expanded = append(expanded, args[argIndex])
@@ -1031,6 +1203,40 @@ func expandMySQLListValues(query string, args []any) (string, []any, error) {
 		return "", nil, fmt.Errorf("mysql: query has fewer positional parameters than supplied values")
 	}
 	return b.String(), expanded, nil
+}
+
+func mysqlListPlaceholderFragment(value reflect.Value) (string, []any) {
+	count := value.Len()
+	if count == 0 {
+		return "", nil
+	}
+	parts := make([]string, count)
+	var values []any
+	for i := 0; i < count; i++ {
+		item := value.Index(i).Interface()
+		itemValue := reflect.ValueOf(item)
+		if itemValue.IsValid() && (itemValue.Kind() == reflect.Slice || itemValue.Kind() == reflect.Array) && itemValue.Type().Elem().Kind() != reflect.Uint8 {
+			nested, nestedValues := mysqlListPlaceholderFragment(itemValue)
+			parts[i] = "(" + nested + ")"
+			values = append(values, nestedValues...)
+		} else {
+			parts[i] = "?"
+			values = append(values, item)
+		}
+	}
+	return strings.Join(parts, ","), values
+}
+
+func escapeMySQLIdentifier(v any) string {
+	text := fmt.Sprint(v)
+	parts := strings.Split(text, ".")
+	for i, part := range parts {
+		if part == "*" {
+			continue
+		}
+		parts[i] = "`" + strings.ReplaceAll(part, "`", "``") + "`"
+	}
+	return strings.Join(parts, ".")
 }
 
 // executeMySQLStatement uses database/sql rather than the raw driver so the

@@ -164,6 +164,12 @@ func resolvePath(view map[string]any, path string) any {
 				return nil
 			}
 			cur = container[index]
+		case []map[string]any:
+			index, err := strconv.Atoi(seg)
+			if err != nil || index < 0 || index >= len(container) {
+				return nil
+			}
+			cur = container[index]
 		default:
 			return nil
 		}

@@ -146,9 +146,9 @@ func TestBindArgsScalar(t *testing.T) {
 func TestExpandNamedParams(t *testing.T) {
 	out := expandNamedParams(
 		"SELECT * FROM t WHERE id=:id AND name=:name AND note=':literal'",
-		map[string]any{"id": float64(5), "name": "O'Brien"},
+		map[string]any{"id": float64(5), "name": "O'Brien", "literal": "wrong"},
 	)
-	want := "SELECT * FROM t WHERE id=5 AND name='O''Brien' AND note=':literal'"
+	want := "SELECT * FROM t WHERE id=5 AND name='O\\'Brien' AND note=':literal'"
 	if out != want {
 		t.Fatalf("out = %q", out)
 	}
@@ -165,7 +165,7 @@ func TestEscapeValue(t *testing.T) {
 	cases := map[any]string{
 		nil:        "NULL",
 		true:       "true",
-		"it's":     "'it''s'",
+		"it's":     "'it\\'s'",
 		float64(1): "1",
 	}
 	for in, want := range cases {
@@ -463,5 +463,51 @@ func TestExpandMySQLListValuesExpandsSlices(t *testing.T) {
 	}
 	if len(args) != 3 || args[0] != 1 || args[1] != 2 || args[2] != "x" {
 		t.Fatalf("args rewritten to %#v", args)
+	}
+}
+
+func TestExpandMySQLListValuesBulkRowsAndEmptyList(t *testing.T) {
+	query, args, err := expandMySQLListValues("INSERT INTO t VALUES ?", []any{[]any{[]any{1, 2}, []any{3, 4}}})
+	if err != nil {
+		t.Fatalf("expandMySQLListValues: %v", err)
+	}
+	if query != "INSERT INTO t VALUES (?,?),(?,?)" {
+		t.Fatalf("bulk query rewritten to %q", query)
+	}
+	if len(args) != 4 {
+		t.Fatalf("bulk args rewritten to %#v", args)
+	}
+	query, args, err = expandMySQLListValues("INSERT INTO t VALUES (?)", []any{[]any{}})
+	if err != nil {
+		t.Fatalf("empty expandMySQLListValues: %v", err)
+	}
+	if query != "INSERT INTO t VALUES ()" || len(args) != 0 {
+		t.Fatalf("empty list became query %q args %#v", query, args)
+	}
+}
+
+func TestExpandMySQLListValuesIdentifierPlaceholder(t *testing.T) {
+	query, args, err := expandMySQLListValues("SELECT ?? FROM t WHERE id=?", []any{"users.id", 7})
+	if err != nil {
+		t.Fatalf("expandMySQLListValues: %v", err)
+	}
+	if query != "SELECT `users`.`id` FROM t WHERE id=?" {
+		t.Fatalf("identifier query rewritten to %q", query)
+	}
+	if len(args) != 1 || args[0] != 7 {
+		t.Fatalf("identifier args rewritten to %#v", args)
+	}
+}
+
+func TestSplitMySQLStatementsCountsIdentifierPlaceholderOnce(t *testing.T) {
+	parts := splitMySQLStatements("SELECT ?? FROM t WHERE id=?")
+	if len(parts) != 1 || parts[0].placeholders != 2 {
+		t.Fatalf("placeholders=%#v", parts)
+	}
+}
+
+func TestBuildConnectionSpecAcceptsCollation(t *testing.T) {
+	if _, err := buildConnectionSpec(map[string]any{"host": "h", "db": "d", "charset": "utf8mb4_unicode_ci"}); err != nil {
+		t.Fatalf("buildConnectionSpec: %v", err)
 	}
 }
