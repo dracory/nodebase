@@ -21,10 +21,11 @@ import (
 
 // fakeHost returns a scripted injection channel.
 type fakeHost struct {
-	injected   nodestore.MessageInterface
-	injectErr  error
-	responseCh chan nodestore.MessageInterface
-	discarded  string
+	injected     nodestore.MessageInterface
+	injectErr    error
+	responseCh   chan nodestore.MessageInterface
+	discarded    string
+	sharedRouter nodebase.HTTPRouter
 }
 
 func (h *fakeHost) Emit(wf, nodeID string, p nodestore.MessageInterface, ports []string) error {
@@ -55,7 +56,7 @@ func (h *fakeHost) ResolvedContextStore() nodebase.ContextStore         { return
 func (h *fakeHost) LoadTLSConfig(wf, ref string) (*tls.Config, error)   { return nil, nil }
 func (h *fakeHost) FileRootPath() string                                { return "" }
 func (h *fakeHost) ExecAllowed() bool                                   { return false }
-func (h *fakeHost) SharedHTTPRouter() nodebase.HTTPRouter               { return nil }
+func (h *fakeHost) SharedHTTPRouter() nodebase.HTTPRouter               { return h.sharedRouter }
 func (h *fakeHost) HTTPAuthFunc() func(r *http.Request) (string, bool)  { return nil }
 func (h *fakeHost) QueueService() nodebase.QueueService                 { return nil }
 
@@ -185,6 +186,47 @@ func TestTriggerValidate(t *testing.T) {
 	m := newNode(&HTTPTriggerConfig{Path: "/x"}, host)
 	if err := m.Validate(); err != nil || m.config.Method != "GET" {
 		t.Fatal("method should default to GET")
+	}
+}
+
+// immediatePublishRouter models the host contract honestly: Handle makes
+// the route live before it returns. It serves one request immediately so
+// regressions in registration ordering are detected by the race detector
+// and by missing route params.
+type immediatePublishRouter struct {
+	mux       *http.ServeMux
+	published chan struct{}
+}
+
+func (r *immediatePublishRouter) Handle(pattern string, handler http.Handler) error {
+	r.mux.Handle(pattern, handler)
+	go func() {
+		defer close(r.published)
+		req := httptest.NewRequest(http.MethodGet, "/shared/42", nil)
+		r.mux.ServeHTTP(httptest.NewRecorder(), req)
+	}()
+	return nil
+}
+
+func (r *immediatePublishRouter) Unregister(pattern string) {}
+
+func TestSharedRouteParamsVisibleWhenHandlePublishesImmediately(t *testing.T) {
+	router := &immediatePublishRouter{mux: http.NewServeMux(), published: make(chan struct{})}
+	host := &fakeHost{responseCh: make(chan nodestore.MessageInterface, 1), sharedRouter: router}
+	host.responseCh <- nodestore.NewMessage().SetPayload("ok")
+	n := newNode(&HTTPTriggerConfig{Method: http.MethodGet, Path: "/shared/:id", Listener: "main"}, host)
+
+	if _, err := n.Execute(context.Background(), nil); err != nil {
+		t.Fatalf("Execute failed: %v", err)
+	}
+	select {
+	case <-router.published:
+	case <-time.After(time.Second):
+		t.Fatal("published request did not complete")
+	}
+	reqMeta := host.injected.GetMetadata()["req"].(map[string]interface{})
+	if got := reqMeta["params"].(map[string]string)["id"]; got != "42" {
+		t.Fatalf("route param id = %q, want 42", got)
 	}
 }
 

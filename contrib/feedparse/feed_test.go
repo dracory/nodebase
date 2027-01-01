@@ -1,15 +1,30 @@
 package feedparse
 
 import (
+	"context"
+	"crypto/tls"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
 	"testing"
 
+	"github.com/dracory/nodebase"
 	nodestore "github.com/dracory/nodestore"
 )
 
 const rssFixture = `<?xml version="1.0" encoding="UTF-8"?>
-<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/">
+<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:atom="http://www.w3.org/2005/Atom">
   <channel>
     <title>DZone</title>
+    <link>https://dzone.com/</link>
+    <atom:link rel="self" href="https://dzone.com/feed.xml"/>
+    <description>DZone articles</description>
+    <language>en-us</language>
+    <copyright>Example copyright</copyright>
+    <pubDate>Mon, 02 Jan 2006 15:04:05 -0700</pubDate>
+    <lastBuildDate>Mon, 02 Jan 2006 16:04:05 -0700</lastBuildDate>
+    <generator>Fixture Generator</generator>
     <item>
       <title>First Post</title>
       <link>https://dzone.com/articles/first</link>
@@ -28,59 +43,132 @@ const rssFixture = `<?xml version="1.0" encoding="UTF-8"?>
 </rss>`
 
 const atomFixture = `<?xml version="1.0" encoding="utf-8"?>
-<feed xmlns="http://www.w3.org/2005/Atom">
+<feed xmlns="http://www.w3.org/2005/Atom" xml:lang="en">
   <title>Example Feed</title>
+  <subtitle>Atom examples</subtitle>
+  <link rel="alternate" href="https://example.com/"/>
+  <link rel="self" href="https://example.com/feed.atom"/>
+  <updated>2026-01-02T16:04:05Z</updated>
   <entry>
     <title>Atom Entry</title>
     <id>tag:example,2026:1</id>
     <link rel="alternate" href="https://example.com/entry"/>
     <summary>Atom summary</summary>
+    <content>Atom full content</content>
     <published>2026-01-02T15:04:05Z</published>
   </entry>
 </feed>`
 
-func TestParseFeedRSS(t *testing.T) {
-	items, err := parseFeed([]byte(rssFixture))
+func TestParseFeedRSSWholeDocument(t *testing.T) {
+	feed, err := parseFeed([]byte(rssFixture))
 	if err != nil {
 		t.Fatalf("parseFeed: %v", err)
 	}
-	if len(items) != 2 {
-		t.Fatalf("items = %d, want 2", len(items))
+	if stringValue(feed.Meta.Type) != "rss" || stringValue(feed.Meta.Version) != "2.0" {
+		t.Fatalf("meta = %+v", feed.Meta)
 	}
-	first := items[0]
-	if first.Title != "First Post" || first.URL != "https://dzone.com/articles/first" {
+	if stringValue(feed.Title) != "DZone" || stringValue(feed.Language) != "en-us" {
+		t.Fatalf("feed identity = %+v", feed)
+	}
+	if stringValue(feed.URL) != "https://dzone.com/" || stringValue(feed.Self) != "https://dzone.com/feed.xml" {
+		t.Fatalf("feed links url=%v self=%v", feed.URL, feed.Self)
+	}
+	if stringValue(feed.Description) != "DZone articles" || stringValue(feed.Copyright) != "Example copyright" {
+		t.Fatalf("feed metadata = %+v", feed)
+	}
+	if feed.Generator == nil || stringValue(feed.Generator.Label) != "Fixture Generator" {
+		t.Fatalf("generator = %+v", feed.Generator)
+	}
+	if len(feed.Items) != 2 {
+		t.Fatalf("items = %d, want 2", len(feed.Items))
+	}
+
+	first := feed.Items[0]
+	if stringValue(first.Title) != "First Post" || stringValue(first.URL) != "https://dzone.com/articles/first" {
 		t.Fatalf("first = %+v", first)
 	}
-	if first.ID != "urn:uuid:1111" {
-		t.Fatalf("id = %q", first.ID)
+	if stringValue(first.ID) != "urn:uuid:1111" {
+		t.Fatalf("id = %q", stringValue(first.ID))
 	}
-	// content:encoded wins over description, matching feed-parser.
-	if first.Description != "<p>Hello full</p>" {
-		t.Fatalf("description = %q", first.Description)
+	// description and content stay distinct, matching feed-parser.
+	if stringValue(first.Description) != "<p>Hello</p>" || stringValue(first.Content) != "<p>Hello full</p>" {
+		t.Fatalf("description/content = %q / %q", stringValue(first.Description), stringValue(first.Content))
 	}
-	if ms := publishedMillis(first.Published); ms == 0 {
+	if stringValue(first.Published) != "2006-01-02T22:04:05.000Z" {
+		t.Fatalf("published = %q", stringValue(first.Published))
+	}
+	if ms := publishedMillis(stringValue(first.Published)); ms == 0 {
 		t.Fatal("published did not parse")
 	}
 	// Second item has no pubDate → 0 millis, dedupe still keyed on id.
-	if items[1].ID != "urn:uuid:2222" || items[1].Published != "" {
-		t.Fatalf("second = %+v", items[1])
+	if stringValue(feed.Items[1].ID) != "urn:uuid:2222" || feed.Items[1].Published != nil {
+		t.Fatalf("second = %+v", feed.Items[1])
 	}
 }
 
-func TestParseFeedAtom(t *testing.T) {
-	items, err := parseFeed([]byte(atomFixture))
+func TestParseFeedRSSMatchesRowanManningJSONShape(t *testing.T) {
+	// Reference generated with @rowanmanning/feed-parser v2.1.5, the exact
+	// parser used by node-red-node-feedparser, against rssFixture.
+	const reference = `{
+		"meta":{"type":"rss","version":"2.0"},
+		"language":"en-us",
+		"title":"DZone",
+		"description":"DZone articles",
+		"copyright":"Example copyright",
+		"url":"https://dzone.com/",
+		"self":"https://dzone.com/feed.xml",
+		"published":"2006-01-02T22:04:05.000Z",
+		"updated":"2006-01-02T23:04:05.000Z",
+		"generator":{"label":"Fixture Generator","version":null,"url":null},
+		"image":null,
+		"authors":[],
+		"categories":[],
+		"items":[
+			{"id":"urn:uuid:1111","title":"First Post","description":"<p>Hello</p>","url":"https://dzone.com/articles/first","published":"2006-01-02T22:04:05.000Z","updated":"2006-01-02T22:04:05.000Z","content":"<p>Hello full</p>","image":null,"media":[],"authors":[],"categories":[]},
+			{"id":"urn:uuid:2222","title":"Second Post","description":"Second summary","url":"https://dzone.com/articles/second","published":null,"updated":null,"content":null,"image":null,"media":[],"authors":[],"categories":[]}
+		]
+	}`
+
+	feed, err := parseFeed([]byte(rssFixture))
 	if err != nil {
 		t.Fatalf("parseFeed: %v", err)
 	}
-	if len(items) != 1 {
-		t.Fatalf("items = %d, want 1", len(items))
+	actualJSON, err := json.Marshal(feed)
+	if err != nil {
+		t.Fatalf("marshal feed: %v", err)
 	}
-	it := items[0]
-	if it.Title != "Atom Entry" || it.URL != "https://example.com/entry" {
+	var actual, expected any
+	if err := json.Unmarshal(actualJSON, &actual); err != nil {
+		t.Fatalf("unmarshal actual: %v", err)
+	}
+	if err := json.Unmarshal([]byte(reference), &expected); err != nil {
+		t.Fatalf("unmarshal reference: %v", err)
+	}
+	if !reflect.DeepEqual(actual, expected) {
+		t.Fatalf("feed JSON mismatch\nactual:   %s\nexpected: %s", actualJSON, reference)
+	}
+}
+
+func TestParseFeedAtomWholeDocument(t *testing.T) {
+	feed, err := parseFeed([]byte(atomFixture))
+	if err != nil {
+		t.Fatalf("parseFeed: %v", err)
+	}
+	if stringValue(feed.Meta.Type) != "atom" || stringValue(feed.Meta.Version) != "1.0" {
+		t.Fatalf("meta = %+v", feed.Meta)
+	}
+	if len(feed.Items) != 1 {
+		t.Fatalf("items = %d, want 1", len(feed.Items))
+	}
+	it := feed.Items[0]
+	if stringValue(it.Title) != "Atom Entry" || stringValue(it.URL) != "https://example.com/entry" {
 		t.Fatalf("item = %+v", it)
 	}
-	if it.Description != "Atom summary" {
-		t.Fatalf("description = %q", it.Description)
+	if stringValue(it.Description) != "Atom summary" || stringValue(it.Content) != "Atom full content" {
+		t.Fatalf("description/content = %q / %q", stringValue(it.Description), stringValue(it.Content))
+	}
+	if stringValue(feed.Title) != "Example Feed" || stringValue(feed.Description) != "Atom examples" {
+		t.Fatalf("feed metadata = %+v", feed)
 	}
 }
 
@@ -95,16 +183,114 @@ func TestParseFeedRejectsNonFeed(t *testing.T) {
 
 func TestPublishedMillisFormats(t *testing.T) {
 	cases := map[string]int64{
-		"Mon, 02 Jan 2006 15:04:05 -0700": 1136239445000,
-		"2006-01-02T15:04:05Z":            1136214245000,
-		"":                                0,
-		"not a date":                      0,
+		"2006-01-02T22:04:05.000Z": 1136239445000,
+		"2006-01-02T15:04:05Z":     1136214245000,
+		"":                         0,
+		"not a date":               0,
 	}
 	for in, want := range cases {
 		if got := publishedMillis(in); got != want {
 			t.Errorf("publishedMillis(%q) = %d, want %d", in, got, want)
 		}
 	}
+}
+
+func TestJSONObjectIncludesExplicitNulls(t *testing.T) {
+	object := jsonObject(feedItem{Title: nullableString("title"), Media: []feedMedia{}, Authors: []feedAuthor{}, Categories: []feedCategory{}})
+	for _, key := range []string{"id", "description", "url", "published", "updated", "content", "image"} {
+		value, ok := object[key]
+		if !ok || value != nil {
+			t.Errorf("object[%q] = %#v, ok=%v; want explicit null", key, value, ok)
+		}
+	}
+	if items, ok := object["media"].([]any); !ok || len(items) != 0 {
+		t.Errorf("media = %#v, want empty array", object["media"])
+	}
+}
+
+type captureHost struct {
+	messages []nodestore.MessageInterface
+}
+
+func (h *captureHost) Emit(wf, nodeID string, msg nodestore.MessageInterface, ports []string) error {
+	h.messages = append(h.messages, msg)
+	return nil
+}
+func (h *captureHost) EmitEvent(wf, nodeID, name, level, message string) {}
+func (h *captureHost) InjectMessage(wf, from string, msg nodestore.MessageInterface) (string, chan nodestore.MessageInterface, error) {
+	return "", nil, nil
+}
+func (h *captureHost) ResolveResponse(id string, msg nodestore.MessageInterface) error { return nil }
+func (h *captureHost) DiscardPending(id string)                                        {}
+func (h *captureHost) LookupNode(wf, nodeID string) (nodestore.NodeInterface, bool) {
+	return nil, false
+}
+func (h *captureHost) RunningFlow(wf string) (nodestore.WorkflowInterface, bool) { return nil, false }
+func (h *captureHost) RunContext(wf string) context.Context                      { return context.Background() }
+func (h *captureHost) GetOrCreateNodeState(wf, nodeID string, factory func() interface{}) interface{} {
+	return factory()
+}
+func (h *captureHost) ExecuteDownstream(ctx context.Context, wf, from string, workflow nodestore.WorkflowInterface, msg nodestore.MessageInterface, ports []string) {
+}
+func (h *captureHost) NodeEnv(wf, nodeID, name string) (interface{}, bool) { return nil, false }
+func (h *captureHost) ResolvedContextStore() nodebase.ContextStore         { return nil }
+func (h *captureHost) LoadTLSConfig(wf, ref string) (*tls.Config, error)   { return nil, nil }
+func (h *captureHost) FileRootPath() string                                { return "" }
+func (h *captureHost) ExecAllowed() bool                                   { return false }
+func (h *captureHost) SharedHTTPRouter() nodebase.HTTPRouter               { return nil }
+func (h *captureHost) HTTPAuthFunc() func(r *http.Request) (string, bool)  { return nil }
+func (h *captureHost) QueueService() nodebase.QueueService                 { return nil }
+
+func TestFetchSendArrayEmitsWholeFeedMessage(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/rss+xml")
+		_, _ = w.Write([]byte(rssFixture))
+	}))
+	defer server.Close()
+
+	host := &captureHost{}
+	node := NewNode(nodestore.NewNode("feed-whole", "feedparse"), &Config{
+		URL:       server.URL,
+		SendArray: true,
+	}, host)
+	node.fetch(context.Background())
+
+	if len(host.messages) != 1 {
+		t.Fatalf("messages = %d, want 1", len(host.messages))
+	}
+	msg := host.messages[0]
+	if msg.GetPayload() != nil {
+		t.Fatalf("payload = %#v, want nil (whole feed is the message object)", msg.GetPayload())
+	}
+	metadata := msg.GetMetadata()
+	if stringOfMap(metadata, "title") != "DZone" {
+		t.Fatalf("metadata title = %#v", metadata["title"])
+	}
+	meta, ok := metadata["meta"].(map[string]any)
+	if !ok || meta["type"] != "rss" || meta["version"] != "2.0" {
+		t.Fatalf("metadata meta = %#v", metadata["meta"])
+	}
+	items, ok := metadata["items"].([]any)
+	if !ok || len(items) != 2 {
+		t.Fatalf("metadata items = %#v", metadata["items"])
+	}
+	first, ok := items[0].(map[string]any)
+	if !ok {
+		t.Fatalf("first item = %#v", items[0])
+	}
+	if first["description"] != "<p>Hello</p>" || first["content"] != "<p>Hello full</p>" {
+		t.Fatalf("first description/content = %#v / %#v", first["description"], first["content"])
+	}
+	if first["published"] != "2006-01-02T22:04:05.000Z" {
+		t.Fatalf("first published = %#v", first["published"])
+	}
+}
+
+func stringOfMap(m map[string]any, key string) string {
+	if s, ok := m[key].(string); ok {
+		return s
+	}
+	return ""
 }
 
 func TestNodeExecutePassthrough(t *testing.T) {

@@ -255,18 +255,23 @@ func (n *HTTPTrigger) mountShared(pattern string, params []string) (nodestore.Me
 	if n.host == nil || n.host.SharedHTTPRouter() == nil {
 		return nil, fmt.Errorf("listener \"main\" requires a shared HTTP router on the host (host.SharedHTTPRouter()) — none is installed")
 	}
+	router := n.host.SharedHTTPRouter()
 	full := n.config.Method + " " + pattern
-	if err := n.host.SharedHTTPRouter().Handle(full, http.HandlerFunc(n.handleRequest)); err != nil {
-		return nil, fmt.Errorf("cannot mount trigger route %q on the shared listener: %w", full, err)
-	}
+
+	// Serialize registration and hold the lock until after params are
+	// visible: Handle publishes the route immediately, so assigning params
+	// after registration lets an early request race activation.
 	n.serverMu.Lock()
 	defer n.serverMu.Unlock()
 	if n.mounted != "" {
-		n.host.SharedHTTPRouter().Unregister(full)
 		return nil, fmt.Errorf("HTTP trigger already mounted")
 	}
-	n.params = params
-	n.router = n.host.SharedHTTPRouter()
+	n.params = append([]string(nil), params...)
+	if err := router.Handle(full, http.HandlerFunc(n.handleRequest)); err != nil {
+		n.params = nil
+		return nil, fmt.Errorf("cannot mount trigger route %q on the shared listener: %w", full, err)
+	}
+	n.router = router
 	n.mounted = full
 	return nodestore.NewMessage().SetPayload(map[string]interface{}{"status": "listening", "listener": "main"}).SetTimestamp(time.Now()), nil
 }
@@ -298,7 +303,10 @@ func (n *HTTPTrigger) handleRequest(w http.ResponseWriter, r *http.Request) {
 	query := queryObject(r.URL.Query())
 	headers := headerObject(r.Header)
 	params := map[string]string{}
-	for _, p := range n.params {
+	n.serverMu.Lock()
+	routeParams := append([]string(nil), n.params...)
+	n.serverMu.Unlock()
+	for _, p := range routeParams {
 		if p == "_splat" {
 			// Node-RED exposes the "*" splat as req.params[0] — a
 			// single string holding the remainder of the path.

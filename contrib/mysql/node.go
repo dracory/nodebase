@@ -5,8 +5,8 @@
 // This is not a strategic node. The nodebase "db" node (neat DSN,
 // multi-driver, static config SQL) is the recommended path for new
 // flows; this package exists only so imported legacy flows keep
-// working. Do not extend or redesign it — migration consumers should
-// prefer db for anything new.
+// working. Do not redesign it; changes should stay limited to migration
+// and security compatibility. New flows should prefer db.
 //
 // Contrib semantics replicated:
 //   - MySQLdatabase holds host/port/db/tz/charset plus user/password
@@ -64,6 +64,11 @@ func init() {
 					"db":      map[string]interface{}{"type": "string", "title": "Database"},
 					"tz":      map[string]interface{}{"type": "string", "title": "Timezone"},
 					"charset": map[string]interface{}{"type": "string", "title": "Charset"},
+					"tlsMode": map[string]interface{}{
+						"type": "string", "title": "TLS Mode", "default": "true",
+						"enum":        []string{"true", "false", "skip-verify", "preferred"},
+						"description": "true verifies the server certificate (default); false disables encryption; skip-verify encrypts without certificate verification; preferred uses TLS only when advertised",
+					},
 				},
 			},
 			EditorHTML: editorHTML,
@@ -86,7 +91,12 @@ func init() {
 					"db":      map[string]interface{}{"type": "string", "title": "Database"},
 					"tz":      map[string]interface{}{"type": "string", "title": "Timezone"},
 					"charset": map[string]interface{}{"type": "string", "title": "Charset"},
-					"user":    map[string]interface{}{"type": "string", "title": "User"},
+					"tlsMode": map[string]interface{}{
+						"type": "string", "title": "TLS Mode", "default": "true",
+						"enum":        []string{"true", "false", "skip-verify", "preferred"},
+						"description": "true verifies the server certificate (default); false disables encryption; skip-verify encrypts without certificate verification; preferred uses TLS only when advertised",
+					},
+					"user": map[string]interface{}{"type": "string", "title": "User"},
 					"password": map[string]interface{}{
 						"type": "string", "title": "Password",
 					},
@@ -148,6 +158,7 @@ type QueryConfig struct {
 	DB       string     `json:"db"`
 	TZ       string     `json:"tz"`
 	Charset  string     `json:"charset"`
+	TLSMode  string     `json:"tlsMode"`
 	User     string     `json:"user"`
 	Password string     `json:"password"`
 }
@@ -175,6 +186,9 @@ func NewQueryNode(node nodestore.NodeInterface, config *QueryConfig, host nodeba
 func (n *QueryNode) Validate() error {
 	if n.config.Host == "" && n.config.MyDB == "" {
 		return fmt.Errorf("mysql: host or mydb config reference is required")
+	}
+	if _, err := normalizeTLSMode(n.config.TLSMode); err != nil {
+		return err
 	}
 	return nil
 }
@@ -263,6 +277,7 @@ func (n *QueryNode) resolveDSN() (string, error) {
 		"db":       n.config.DB,
 		"tz":       n.config.TZ,
 		"charset":  n.config.Charset,
+		"tlsMode":  n.config.TLSMode,
 		"user":     unmaskCredential(n.config.User),
 		"password": unmaskCredential(n.config.Password),
 	}
@@ -272,7 +287,7 @@ func (n *QueryNode) resolveDSN() (string, error) {
 			return "", fmt.Errorf("mysql: config node %q not found", n.config.MyDB)
 		}
 		d := cfgNode.GetData()
-		for _, k := range []string{"host", "port", "db", "tz", "charset", "user", "password"} {
+		for _, k := range []string{"host", "port", "db", "tz", "charset", "tlsMode", "user", "password"} {
 			if s := unmaskCredential(stringOf(d[k])); s != "" {
 				fields[k] = s
 			}
@@ -282,6 +297,9 @@ func (n *QueryNode) resolveDSN() (string, error) {
 	// it is the contrib source of truth; inline fields are the import
 	// rewrite's materialization of it. Credentials resolve only through
 	// the node credential store.
+	if _, err := normalizeTLSMode(stringOf(fields["tlsMode"])); err != nil {
+		return "", err
+	}
 	return buildDSN(fields), nil
 }
 
@@ -297,6 +315,19 @@ func poolFor(dsn string) (*sql.DB, error) {
 	db.SetMaxOpenConns(10)
 	actual, _ := pools.LoadOrStore(dsn, db)
 	return actual.(*sql.DB), nil
+}
+
+// normalizeTLSMode validates the go-sql-driver TLS modes exposed by the
+// legacy node. Empty means secure-by-default certificate verification.
+func normalizeTLSMode(mode string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "", "true":
+		return "true", nil
+	case "false", "skip-verify", "preferred":
+		return strings.ToLower(strings.TrimSpace(mode)), nil
+	default:
+		return "", fmt.Errorf("mysql: unsupported tls mode %q (want true, false, skip-verify, or preferred)", mode)
+	}
 }
 
 // buildDSN converts connection fields to a go-sql-driver DSN.
@@ -319,8 +350,14 @@ func buildDSN(d map[string]any) string {
 	if tz := stringOf(d["tz"]); tz != "" && tz != "+00:00" && tz != "Z" {
 		loc = tz
 	}
-	return fmt.Sprintf("%s:%s@tcp(%s:%s)/%s?charset=%s&parseTime=true&loc=%s&multiStatements=true&timeout=30s",
-		user, pass, host, port, dbName, charset, loc)
+	tlsMode, err := normalizeTLSMode(stringOf(d["tlsMode"]))
+	if err != nil {
+		// resolveDSN validates before calling buildDSN; keep the helper
+		// fail-closed for direct test/internal callers.
+		tlsMode = "true"
+	}
+	return fmt.Sprintf("%s:%s@tcp(%s:%s)/%s?charset=%s&parseTime=true&loc=%s&multiStatements=true&timeout=30s&tls=%s",
+		user, pass, host, port, dbName, charset, loc, tlsMode)
 }
 
 // bindArgs mirrors the contrib: []any payload binds positionally,
@@ -395,7 +432,7 @@ func queryRowsArgs(ctx context.Context, db *sql.DB, query string, args []any) ([
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	cols, err := rows.Columns()
 	if err != nil {
 		return nil, err

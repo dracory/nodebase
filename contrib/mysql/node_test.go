@@ -3,6 +3,8 @@ package mysql
 import (
 	"strings"
 	"testing"
+
+	nodestore "github.com/dracory/nodestore"
 )
 
 func TestBuildDSN(t *testing.T) {
@@ -10,7 +12,7 @@ func TestBuildDSN(t *testing.T) {
 		"host": "db.example.com", "port": "3306", "db": "kuikie_live",
 		"user": "u", "password": "p", "charset": "UTF8", "tz": "+00:00",
 	})
-	want := "u:p@tcp(db.example.com:3306)/kuikie_live?charset=utf8&parseTime=true&loc=UTC&multiStatements=true&timeout=30s"
+	want := "u:p@tcp(db.example.com:3306)/kuikie_live?charset=utf8&parseTime=true&loc=UTC&multiStatements=true&timeout=30s&tls=true"
 	if dsn != want {
 		t.Fatalf("dsn = %q", dsn)
 	}
@@ -20,6 +22,36 @@ func TestBuildDSNDefaults(t *testing.T) {
 	dsn := buildDSN(map[string]any{"host": "h", "db": "d"})
 	if !strings.Contains(dsn, "@tcp(h:3306)/d?") || !strings.Contains(dsn, "charset=utf8mb4") {
 		t.Fatalf("dsn = %q", dsn)
+	}
+}
+
+func TestBuildDSNTLSModes(t *testing.T) {
+	for _, mode := range []string{"true", "false", "skip-verify", "preferred"} {
+		dsn := buildDSN(map[string]any{"host": "h", "db": "d", "tlsMode": mode})
+		if !strings.Contains(dsn, "tls="+mode) {
+			t.Errorf("dsn for mode %q = %q", mode, dsn)
+		}
+	}
+	dsn := buildDSN(map[string]any{"host": "h", "db": "d", "tlsMode": "invalid"})
+	if !strings.Contains(dsn, "tls=true") {
+		t.Fatalf("invalid direct tls mode should fail closed, dsn = %q", dsn)
+	}
+}
+
+func TestValidateRejectsInvalidTLSMode(t *testing.T) {
+	node := NewQueryNode(nodestore.NewNode("q-invalid", "mysql"), &QueryConfig{Host: "h", TLSMode: "bogus"}, nil)
+	if err := node.Validate(); err == nil {
+		t.Fatal("expected invalid TLS mode error")
+	}
+}
+
+func TestNormalizeTLSModeDefaultSecure(t *testing.T) {
+	mode, err := normalizeTLSMode("")
+	if err != nil || mode != "true" {
+		t.Fatalf("normalizeTLSMode empty = %q, %v", mode, err)
+	}
+	if _, err := normalizeTLSMode("bogus"); err == nil {
+		t.Fatal("expected unsupported mode error")
 	}
 }
 

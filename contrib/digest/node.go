@@ -15,6 +15,8 @@ import (
 
 	"github.com/dracory/nodebase"
 	nodestore "github.com/dracory/nodestore"
+	"golang.org/x/crypto/ripemd160" //nolint:staticcheck // legacy Node-RED/CryptoJS compatibility
+	"golang.org/x/crypto/sha3"
 )
 
 //go:embed editor.html
@@ -36,7 +38,7 @@ func init() {
 					"algorithm": map[string]interface{}{
 						"type":    "string",
 						"title":   "Algorithm",
-						"enum":    []string{"MD5", "SHA1", "SHA256", "SHA384", "SHA512"},
+						"enum":    []string{"MD5", "RIPEMD160", "SHA1", "SHA3", "SHA224", "SHA256", "SHA384", "SHA512"},
 						"default": "MD5",
 					},
 				},
@@ -80,8 +82,14 @@ func (n *Node) Validate() error {
 }
 
 var hashers = map[string]func() hashWriter{
-	"MD5":    func() hashWriter { return md5.New() },
-	"SHA1":   func() hashWriter { return sha1.New() },
+	"MD5":       func() hashWriter { return md5.New() },
+	"RIPEMD160": func() hashWriter { return ripemd160.New() },
+	"SHA1":      func() hashWriter { return sha1.New() },
+	// CryptoJS v3 implements SHA3 with the pre-standardization Keccak
+	// padding, not FIPS SHA-3; use the legacy Keccak-512 variant for
+	// byte-for-byte migration compatibility.
+	"SHA3":   func() hashWriter { return sha3.NewLegacyKeccak512() },
+	"SHA224": func() hashWriter { return sha256.New224() },
 	"SHA256": func() hashWriter { return sha256.New() },
 	"SHA384": func() hashWriter { return sha512.New384() },
 	"SHA512": func() hashWriter { return sha512.New() },
